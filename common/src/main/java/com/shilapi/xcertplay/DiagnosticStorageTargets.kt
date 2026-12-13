@@ -6,8 +6,37 @@ import java.io.File
 
 /** Legacy head units often have no DocumentsUI. Discover volumes without mounting or probing writes. */
 internal object DiagnosticStorageTargets {
-    data class Target(val directory: File, val primary: Boolean, val readOnly: Boolean, val identity: String?)
+    data class Target(
+        val directory: File,
+        val primary: Boolean,
+        val readOnly: Boolean,
+        val identity: String?,
+    ) {
+        val fsType: String?
+            get() = identity?.substringAfterLast('|')?.takeIf { it.isNotBlank() }
+
+        val isMediaRwInternal: Boolean
+            get() = directory.path.startsWith("/mnt/media_rw/")
+    }
+
     internal data class Mount(val source: String, val path: String, val type: String, val readOnly: Boolean)
+
+    private val SHARED_FS_TYPES = setOf(
+        "vfat", "fat32", "msdos",
+        "exfat", "texfat",
+        "ntfs", "ntfs3", "ntfs-3g", "tntfs", "ufsd",
+        "fuse", "fuseblk", "sdcardfs", "ext4",
+    )
+
+    private val MNT_EXTERNAL_PATTERN = Regex(
+        "^/mnt/(?:usb[^/]*|udisk[^/]*|sdcard[^/]*|external_sd[^/]*|extSdCard[^/]*|extsd[^/]*|sata[^/]*)(?:/[^/]+){0,3}$",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val ROOT_USB_PATTERN = Regex(
+        "^/(?:udisk[^/]*|usb[^/]*|usbdisk[^/]*)(?:/[^/]+)?$",
+        RegexOption.IGNORE_CASE,
+    )
 
     fun discover(context: Context): List<Target> {
         val mounts = runCatching { File("/proc/mounts").readLines().mapNotNull(::parseMount) }.getOrDefault(emptyList())
@@ -45,8 +74,18 @@ internal object DiagnosticStorageTargets {
         for (mount in mounts) {
             if (isSharedStorageMount(mount)) add(File(mount.path), mount.readOnly)
         }
-        return found.values.sortedWith(compareBy<Target> { !it.primary }.thenBy { it.directory.path })
+        return orderForDisplay(found.values)
     }
+
+    /** External user-accessible USB/SD mounts first, then /mnt/media_rw, then primary shared storage. */
+    internal fun orderForDisplay(targets: Collection<Target>): List<Target> =
+        targets.sortedWith(
+            compareBy<Target> { it.primary }
+                .thenBy { it.readOnly }
+                .thenBy { it.isMediaRwInternal }
+                .thenByDescending { runCatching { it.directory.canWrite() }.getOrDefault(false) }
+                .thenBy { it.directory.path },
+        )
 
     internal fun parseMount(line: String): Mount? {
         val fields = line.trim().split(Regex("\\s+"))
@@ -61,9 +100,10 @@ internal object DiagnosticStorageTargets {
         val path = mount.path
         if (path.startsWith("/mnt/runtime/") || path.startsWith("/mnt/secure/") ||
             path.startsWith("/mnt/asec/") || path.startsWith("/storage/emulated/")) return false
-        if (mount.type !in setOf("vfat", "exfat", "texfat", "ntfs", "ntfs3", "fuse", "fuseblk", "sdcardfs", "ext4")) return false
+        if (mount.type !in SHARED_FS_TYPES) return false
         return (path.startsWith("/storage/") && path !in setOf("/storage/emulated", "/storage/self")) ||
             path.startsWith("/mnt/media_rw/") ||
-            Regex("^/mnt/(?:usb[^/]*|udisk[^/]*|sdcard[^/]*|external_sd[^/]*|extSdCard[^/]*)(?:/[^/]+)?$", RegexOption.IGNORE_CASE).matches(path)
+            MNT_EXTERNAL_PATTERN.matches(path) ||
+            ROOT_USB_PATTERN.matches(path)
     }
 }

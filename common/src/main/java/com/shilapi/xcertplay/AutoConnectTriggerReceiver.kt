@@ -1,9 +1,11 @@
 package com.shilapi.xcertplay
 
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.shilapi.xcertplay.legacy.LegacyAutoSetup
 import com.shilapi.xcertplay.legacy.LegacyHomeActivity
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -11,6 +13,9 @@ import java.util.concurrent.atomic.AtomicInteger
 internal object AutoConnectTriggerState {
     val btWakeGeneration = AtomicInteger(0)
     @Volatile var lastKnownPhoneBtConnected: Boolean? = null
+    @Volatile var legacyHomeVisible: Boolean = false
+    @Volatile var hostVisible: Boolean = false
+    val isUiForeground: Boolean get() = legacyHomeVisible || hostVisible
     @Volatile private var lastTriggerWallMs = 0L
 
     @Synchronized
@@ -24,18 +29,18 @@ internal object AutoConnectTriggerState {
     internal fun resetForTest() {
         lastTriggerWallMs = 0L
         lastKnownPhoneBtConnected = null
+        legacyHomeVisible = false
+        hostVisible = false
     }
 }
 
-/**
- * Wakes wireless CarPlay automatically when the driver's iPhone connects over Bluetooth
- * (e.g. returning to the car after STR sleep or turning on iPhone Bluetooth after startup).
- */
+/** Wakes wireless CarPlay on iPhone BT ACL connect, BT adapter power-on (STR/boot), or screen wake. */
 class AutoConnectTriggerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
         if (action != BluetoothDevice.ACTION_ACL_CONNECTED &&
             action != BluetoothDevice.ACTION_ACL_DISCONNECTED &&
+            action != BluetoothAdapter.ACTION_STATE_CHANGED &&
             action != Intent.ACTION_SCREEN_ON
         ) {
             return
@@ -45,18 +50,29 @@ class AutoConnectTriggerReceiver : BroadcastReceiver() {
             handleWakeTrigger(app, source = "screen-on")
             return
         }
+        if (action == BluetoothAdapter.ACTION_STATE_CHANGED) {
+            val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+            if (state != BluetoothAdapter.STATE_ON || !AirPlayPersistence.loadAutoStartOnBoot(app)) return
+            AutoConnectTriggerState.btWakeGeneration.incrementAndGet()
+            if (StartupDiagnosticSnapshot.launchedRecently(app, System.currentTimeMillis(), BOOT_DEDUPE_MILLIS)) {
+                return
+            }
+            handleWakeTrigger(app, source = "bt-adapter-on")
+            return
+        }
 
         @Suppress("DEPRECATION")
         val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
         val address = runCatching { device.address }.getOrNull() ?: return
-        val name = runCatching { device.name }.getOrNull()
+        val displayName = LegacyAutoSetup.deviceDisplayName(device)
+        val matchesIphone = LegacyAutoSetup.matchesIphoneName(device)
         val selectedAddress = DiPlayPreferences.phoneAddress(app)
 
         val matched = when {
             selectedAddress != null -> selectedAddress.equals(address, ignoreCase = true)
-            name?.contains("iPhone", ignoreCase = true) == true -> {
+            matchesIphone -> {
                 if (action == BluetoothDevice.ACTION_ACL_CONNECTED) {
-                    DiPlayPreferences.savePhone(app, address, name)
+                    DiPlayPreferences.savePhone(app, address, displayName ?: "iPhone")
                     AutoConnectDiagnostics.record(app, "auto-selected-on-acl")
                 }
                 true
@@ -77,6 +93,8 @@ class AutoConnectTriggerReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        private const val BOOT_DEDUPE_MILLIS = 30_000L
+
         internal fun handleWakeTrigger(
             context: Context,
             source: String,
@@ -85,6 +103,7 @@ class AutoConnectTriggerReceiver : BroadcastReceiver() {
         ): Boolean {
             if (!DiPlayPreferences.autoConnect(context)) return false
             if (CarPlayBackgroundSession.hasSession()) return false
+            if (AutoConnectTriggerState.isUiForeground) return false
             if (nowWallMs < DiPlayPreferences.manualDisconnectPausedUntil(context)) {
                 AutoConnectDiagnostics.record(context, "trigger-paused", source)
                 return false

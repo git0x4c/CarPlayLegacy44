@@ -1,6 +1,7 @@
 package com.shilapi.xcertplay.legacy
 
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.os.Build
 import com.shilapi.xcertplay.AirPlayPersistence
 import com.shilapi.xcertplay.AudioBehaviorDiagnostics
@@ -17,37 +18,157 @@ import com.shilapi.xcertplay.network.CarHotspotStatus
 import com.shilapi.xcertplay.orchestration.MfiTarget
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * CarPlayLegacy44 diagnostic report, written the way a parked head unit can retrieve it.
- *
- * The car test has no adb, so the report travels on a USB stick: a secondary writable volume wins,
- * the primary volume is next, and the app's private directory is the last resort. Contents are the
- * same kinds of facts the engine already exports; nothing here stores an SSID, passphrase, device
- * name or address.
+ * Exports redacted diagnostic reports, preferring writable external USB/SD volumes before falling
+ * back to KitKat app-owned external dirs, primary shared storage, and private storage.
  */
 internal object LegacyDiagnosticExport {
-    data class Result(val path: String, val usedPrivateStorage: Boolean)
+    internal const val EXPORT_FOLDER_NAME = "CarPlayLegacy44-diagnostics"
 
-    fun export(context: Context, fileName: String): Result {
-        val report = buildReport(context)
-        val writable = DiagnosticStorageTargets.discover(context).filter { !it.readOnly }
-        val chosen = writable.firstOrNull { !it.primary } ?: writable.firstOrNull()
-        if (chosen != null) {
-            val saved = runCatching {
-                DiagnosticExportStore.saveSelected(context, chosen, fileName, report)
-            }
-            saved.getOrNull()?.let { return Result(it.path ?: chosen.directory.path, false) }
-        }
-        val directory = File(context.filesDir, "diagnostics").apply { mkdirs() }
-        val file = File(directory, fileName)
-        file.writeText(report)
-        return Result(file.path, true)
+    data class Attempt(val path: String, val error: String)
+
+    enum class LocationKind {
+        EXTERNAL_USB,
+        PRIMARY_SHARED,
+        APP_PRIVATE,
     }
 
+    data class Result(
+        val path: String,
+        val usedPrivateStorage: Boolean,
+        val locationKind: LocationKind = if (usedPrivateStorage) LocationKind.APP_PRIVATE else LocationKind.EXTERNAL_USB,
+        val sizeBytes: Long = 0L,
+        val failedAttempts: List<Attempt> = emptyList(),
+    )
+
+    fun export(
+        context: Context,
+        fileName: String,
+        preferredTarget: DiagnosticStorageTargets.Target? = null,
+    ): Result {
+        val report = buildReport(context)
+        val failures = mutableListOf<Attempt>()
+
+        if (preferredTarget != null) {
+            return exportToExplicitTarget(context, preferredTarget, fileName, report, failures)
+        }
+
+        val discovered = DiagnosticStorageTargets.discover(context).filter { !it.readOnly }
+        for (target in discovered.filter { !it.primary }) {
+            trySaveVolume(context, target, fileName, report, LocationKind.EXTERNAL_USB, failures)
+                ?.let { return it }
+        }
+        for (extDir in secondaryExternalAppDirs(context)) {
+            trySaveFolder(context, File(extDir, EXPORT_FOLDER_NAME), fileName, report, LocationKind.EXTERNAL_USB, failures)
+                ?.let { return it }
+        }
+        for (target in discovered.filter { it.primary }) {
+            trySaveVolume(context, target, fileName, report, LocationKind.PRIMARY_SHARED, failures)
+                ?.let { return it }
+        }
+
+        val file = DiagnosticExportStore.writeNewVerifiedFile(File(context.filesDir, "diagnostics"), fileName, report)
+        return Result(
+            path = file.path,
+            usedPrivateStorage = true,
+            locationKind = LocationKind.APP_PRIVATE,
+            sizeBytes = file.length(),
+            failedAttempts = failures,
+        )
+    }
+
+    private fun exportToExplicitTarget(
+        context: Context,
+        target: DiagnosticStorageTargets.Target,
+        fileName: String,
+        report: String,
+        failures: MutableList<Attempt>,
+    ): Result {
+        val kind = if (target.primary) LocationKind.PRIMARY_SHARED else LocationKind.EXTERNAL_USB
+        trySaveVolume(context, target, fileName, report, kind, failures)?.let { return it }
+
+        val rootPrefix = target.directory.path.trimEnd('/') + "/"
+        val matchingAppDir = secondaryExternalAppDirs(context).firstOrNull { dir ->
+            runCatching { dir.canonicalPath.startsWith(rootPrefix) }.getOrDefault(false)
+        }
+        if (matchingAppDir != null) {
+            trySaveFolder(context, File(matchingAppDir, EXPORT_FOLDER_NAME), fileName, report, kind, failures)
+                ?.let { return it }
+        }
+
+        val reason = failures.joinToString("; ") { "${it.path}: ${it.error}" }
+        throw IOException("无法写入所选磁盘（$reason）")
+    }
+
+    private fun trySaveVolume(
+        context: Context,
+        target: DiagnosticStorageTargets.Target,
+        fileName: String,
+        report: String,
+        kind: LocationKind,
+        failures: MutableList<Attempt>,
+    ): Result? = runCatching {
+        val uri = DiagnosticExportStore.saveSelected(context, target, fileName, report, EXPORT_FOLDER_NAME)
+        val file = File(uri.path ?: File(File(target.directory, EXPORT_FOLDER_NAME), fileName).path)
+        completeExternalExport(context, file, kind, failures)
+    }.onFailure { error ->
+        failures += Attempt(target.directory.path, summarizeError(error))
+    }.getOrNull()
+
+    private fun trySaveFolder(
+        context: Context,
+        folder: File,
+        fileName: String,
+        report: String,
+        kind: LocationKind,
+        failures: MutableList<Attempt>,
+    ): Result? = runCatching {
+        val file = DiagnosticExportStore.writeNewVerifiedFile(folder, fileName, report)
+        completeExternalExport(context, file, kind, failures)
+    }.onFailure { error ->
+        failures += Attempt(folder.path, summarizeError(error))
+    }.getOrNull()
+
+    private fun completeExternalExport(
+        context: Context,
+        file: File,
+        kind: LocationKind,
+        failures: List<Attempt>,
+    ): Result {
+        runCatching {
+            MediaScannerConnection.scanFile(
+                context.applicationContext ?: context,
+                arrayOf(file.path),
+                arrayOf("text/plain"),
+                null,
+            )
+        }
+        return Result(
+            path = file.path,
+            usedPrivateStorage = false,
+            locationKind = kind,
+            sizeBytes = file.length(),
+            failedAttempts = failures,
+        )
+    }
+
+    private fun secondaryExternalAppDirs(context: Context): List<File> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT) return emptyList()
+        return runCatching { context.getExternalFilesDirs(null) }.getOrNull()
+            ?.drop(1)?.filterNotNull() ?: emptyList()
+    }
+
+    private fun summarizeError(error: Throwable): String {
+        val message = error.message?.trim().orEmpty()
+        return if (message.isNotEmpty()) "${error.javaClass.simpleName}: $message" else error.javaClass.simpleName
+    }
+
+    @Suppress("DEPRECATION")
     fun buildReport(context: Context): String {
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         val version = runCatching {
@@ -79,11 +200,12 @@ internal object LegacyDiagnosticExport {
             appendLine(
                 "Saved auto settings: connectWhenOpened=${DiPlayPreferences.autoConnect(context)} " +
                     "openAfterBoot=${AirPlayPersistence.loadAutoStartOnBoot(context)} " +
+                    "silentBackground=${AirPlayPersistence.loadSilentBackgroundConnect(context)} " +
                     "autoStartHotspot=${DiPlayPreferences.autoStartHotspot(context)}",
             )
             appendLine(
                 "Selected phone present: ${DiPlayPreferences.phoneAddress(context) != null}; " +
-                    "hotspot profile saved: ${AirPlayPersistence.loadManualHotspotSsid(context) != null}",
+                    "hotspot profile saved: ${AirPlayPersistence.loadManualHotspotSsid(context).isNotBlank()}",
             )
             appendLine(
                 "Display: scale=${AirPlayPersistence.loadDisplayScaleTenths(context) * 10}% " +

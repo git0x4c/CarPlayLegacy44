@@ -79,7 +79,7 @@ class LegacyHomeActivityTest {
         com.shilapi.xcertplay.DiPlayPreferences.saveAutoConnect(app, false)
         com.shilapi.xcertplay.DiPlayPreferences.saveAutoStartHotspot(app, false)
         com.shilapi.xcertplay.AirPlayPersistence.saveAutoStartOnBoot(app, false)
-        com.shilapi.xcertplay.AirPlayPersistence.saveSilentBackgroundConnect(app, false)
+        com.shilapi.xcertplay.AirPlayPersistence.saveSilentBackgroundConnect(app, true)
 
         val controller = Robolectric.buildActivity(LegacyHomeActivity::class.java).setup()
         val activity = controller.get()
@@ -96,8 +96,25 @@ class LegacyHomeActivityTest {
         assertTrue(com.shilapi.xcertplay.DiPlayPreferences.autoConnect(app))
         assertTrue(com.shilapi.xcertplay.DiPlayPreferences.autoStartHotspot(app))
         assertTrue(com.shilapi.xcertplay.AirPlayPersistence.loadAutoStartOnBoot(app))
-        assertTrue(com.shilapi.xcertplay.AirPlayPersistence.loadSilentBackgroundConnect(app))
+        org.junit.Assert.assertFalse(
+            "一键全开 must keep silent background connect off so boot visibly launches the app",
+            com.shilapi.xcertplay.AirPlayPersistence.loadSilentBackgroundConnect(app),
+        )
         controller.pause().stop().destroy()
+    }
+
+    @Test
+    @Config(sdk = [29], qualifiers = "zh-rCN")
+    fun appNameResolvesToCarPlayLegacy44InSimplifiedChinese() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        assertEquals("CarPlayLegacy44", app.getString(com.shilapi.xcertplay.host.R.string.app_name))
+    }
+
+    @Test
+    @Config(sdk = [29], qualifiers = "en")
+    fun appNameResolvesToCarPlayLegacy44InDefaultLocale() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        assertEquals("CarPlayLegacy44", app.getString(com.shilapi.xcertplay.host.R.string.app_name))
     }
 
     private fun collectTexts(group: ViewGroup): List<String> {

@@ -6,6 +6,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.io.SyncFailedException
 import java.nio.file.Files
 
 class DiagnosticSelectedDirectoryTest {
@@ -16,6 +17,21 @@ class DiagnosticSelectedDirectoryTest {
         val report = "帝豪 GL 诊断\nAP=13\n"
         val file = DiagnosticExportStore.writeSelectedDirectory(root, "report.txt", report)
         assertEquals(File(root, "DiPlay-diagnostics/report.txt"), file)
+        assertEquals(report, file.readText(Charsets.UTF_8))
+    }
+
+    @Test fun toleratesSyncFailedExceptionOnLegacyUsbMountsWithoutDeletingReport() {
+        val root = temporary.newFolder("usb-vfat")
+        val report = "CarPlayLegacy44 report\n" + "line=ok\n".repeat(1_500)
+        val file = DiagnosticExportStore.writeSelectedDirectory(
+            root = root,
+            fileName = "report.txt",
+            report = report,
+            folderName = "CarPlayLegacy44-diagnostics",
+            syncFd = { throw SyncFailedException("fsync failed: EINVAL") },
+        )
+        assertEquals(File(root, "CarPlayLegacy44-diagnostics/report.txt"), file)
+        assertTrue("file must still exist when fsync throws SyncFailedException", file.isFile)
         assertEquals(report, file.readText(Charsets.UTF_8))
     }
 

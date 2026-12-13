@@ -13,13 +13,17 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import com.shilapi.xcertplay.AirPlayPersistence
 import com.shilapi.xcertplay.AutoConnectDiagnostics
 import com.shilapi.xcertplay.AutoConnectSelfCheck
 import com.shilapi.xcertplay.CarPlayBackgroundSession
 import com.shilapi.xcertplay.CarPlayHostActivity
+import com.shilapi.xcertplay.DiagnosticStorageTargets
 import com.shilapi.xcertplay.EXTRA_TRANSPORT_WIRELESS
+import com.shilapi.xcertplay.MountedStorageBrowser
 import com.shilapi.xcertplay.NightModePolicy
+import com.shilapi.xcertplay.StartupDiagnosticSnapshot
 import com.shilapi.xcertplay.media.GeelyAudioCapabilities
 import com.shilapi.xcertplay.media.MediaAudioBuffer
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
@@ -115,9 +119,15 @@ class LegacySettingsActivity : Activity() {
             ),
             marginTop(2),
         )
-        silentConnectSwitch = toggleRow(connectCard, "静默后台连接（连通后自动切全屏）") { checked ->
+        silentConnectSwitch = toggleRow(connectCard, "静默后台连接（开机不弹首页）") { checked ->
             AirPlayPersistence.saveSilentBackgroundConnect(this, checked)
         }
+        connectCard.addView(
+            caption(
+                "默认关闭：开机时打开首页并自动连接。开启后开机仅在后台静默连接、不弹出首页，待 CarPlay 连通后再切全屏。",
+            ),
+            marginTop(2),
+        )
         leftCol.addView(connectCard)
 
         // ---- Card 2: 画面与显示 ----
@@ -191,10 +201,14 @@ class LegacySettingsActivity : Activity() {
 
         // ---- Card 4: 诊断与日志 ----
         val diagCard = cardContainer("诊断与日志")
+        diagCard.addView(
+            actionButton("一键导出诊断报告（优先写到 U 盘）") { exportReport() },
+            LinearLayout.LayoutParams(MATCH, dp(48)).apply { topMargin = dp(10) },
+        )
         val diagRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         diagRow.addView(
-            actionButton("导出诊断报告（优先写到 U 盘）") { exportReport() },
-            LinearLayout.LayoutParams(0, dp(48), 1.3f),
+            actionButton("查看已挂载 U 盘") { showMountedStorageDialog() },
+            LinearLayout.LayoutParams(0, dp(48), 1f),
         )
         diagRow.addView(
             View(this),
@@ -202,9 +216,13 @@ class LegacySettingsActivity : Activity() {
         )
         diagRow.addView(
             actionButton("连接自检") { showSelfCheck() },
-            LinearLayout.LayoutParams(0, dp(48), 0.7f),
+            LinearLayout.LayoutParams(0, dp(48), 1f),
         )
         diagCard.addView(diagRow, marginTop(10))
+        diagCard.addView(
+            caption("点击“查看已挂载 U 盘”可核对当前识别到的 U 盘路径、状态与可用空间，支持浏览文件或导出到指定 U 盘。"),
+            marginTop(6),
+        )
         rightCol.addView(diagCard, marginTop(14))
 
         // ---- Card 5: 关于与开源 ----
@@ -310,34 +328,125 @@ class LegacySettingsActivity : Activity() {
         }
     }
 
-    private fun exportReport() {
+    private fun exportReport(target: DiagnosticStorageTargets.Target? = null) {
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
             .format(java.util.Date())
         val fileName = "CarPlayLegacy44-report-$stamp.txt"
         val appContext = applicationContext
+        Toast.makeText(this, "正在导出诊断报告…", Toast.LENGTH_SHORT).show()
         worker.execute {
-            val outcome = runCatching { LegacyDiagnosticExport.export(appContext, fileName) }
+            val outcome = runCatching { LegacyDiagnosticExport.export(appContext, fileName, preferredTarget = target) }
             runOnUiThread {
                 if (isFinishing) return@runOnUiThread
-                outcome.getOrNull()?.let { result ->
-                    val message = if (result.usedPrivateStorage) {
-                        "已保存到应用私有目录（未找到可写的外部存储）：\n" + result.path
-                    } else {
-                        "已保存：\n" + result.path
-                    }
-                    AlertDialog.Builder(this).setTitle("诊断报告").setMessage(message)
-                        .setPositiveButton("知道了", null).show()
-                } ?: AlertDialog.Builder(this).setTitle("导出失败")
-                    .setMessage(outcome.exceptionOrNull()?.message ?: "未知错误")
-                    .setPositiveButton("知道了", null).show()
+                val result = outcome.getOrNull()
+                val title = if (result != null) "诊断报告已导出" else "导出失败"
+                val message = if (result != null) {
+                    formatExportSuccessMessage(result)
+                } else {
+                    outcome.exceptionOrNull()?.message ?: "未知错误"
+                }
+                AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setMessage(message)
+                    .setNeutralButton("查看已挂载 U 盘") { _, _ -> showMountedStorageDialog() }
+                    .setPositiveButton("知道了", null)
+                    .show()
             }
         }
+    }
+
+    private fun formatExportSuccessMessage(result: LegacyDiagnosticExport.Result): String {
+        val heading = when (result.locationKind) {
+            LegacyDiagnosticExport.LocationKind.EXTERNAL_USB ->
+                "已写入外接 U 盘 / 存储（内容校验通过）"
+            LegacyDiagnosticExport.LocationKind.PRIMARY_SHARED ->
+                "已写入车机内部共享存储（未检测到可写 U 盘）"
+            LegacyDiagnosticExport.LocationKind.APP_PRIVATE ->
+                "已保存到应用私有目录（未找到可写外部存储）"
+        }
+        return buildString {
+            appendLine(heading)
+            appendLine("文件：${result.path}")
+            append("大小：${formatByteSize(result.sizeBytes)}")
+            if (result.failedAttempts.isNotEmpty()) {
+                append("\n\n以下路径写入未成功（已自动尝试下一目标）：")
+                for (attempt in result.failedAttempts) {
+                    append("\n• ${attempt.path}（${attempt.error}）")
+                }
+            }
+        }
+    }
+
+    private fun showMountedStorageDialog() {
+        val appContext = applicationContext
+        worker.execute {
+            val targets = runCatching { DiagnosticStorageTargets.discover(appContext) }.getOrDefault(emptyList())
+            val labels = targets.map { target -> formatStorageTargetLabel(target) }.toTypedArray()
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                val builder = AlertDialog.Builder(this)
+                    .setTitle("当前已挂载存储（${targets.size}）")
+                    .setNeutralButton("刷新磁盘") { _, _ -> showMountedStorageDialog() }
+                    .setNegativeButton("关闭", null)
+                if (targets.isEmpty()) {
+                    builder.setMessage("未发现已挂载的 U 盘或共享存储。请插入 U 盘并等待车机识别后点击“刷新磁盘”。")
+                } else {
+                    builder.setItems(labels) { _, index ->
+                        showStorageTargetActions(targets[index])
+                    }
+                }
+                builder.show()
+            }
+        }
+    }
+
+    private fun showStorageTargetActions(target: DiagnosticStorageTargets.Target) {
+        val actions = arrayOf("导出诊断报告到此磁盘", "浏览此磁盘文件 / 预览日志")
+        AlertDialog.Builder(this)
+            .setTitle(target.directory.path)
+            .setItems(actions) { _, which ->
+                if (which == 0) {
+                    if (target.readOnly) {
+                        Toast.makeText(this, "该磁盘当前为只读状态，无法写入", Toast.LENGTH_SHORT).show()
+                    } else {
+                        exportReport(target = target)
+                    }
+                } else {
+                    MountedStorageBrowser(this, target) { exportReport(target = target) }.show()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun formatStorageTargetLabel(target: DiagnosticStorageTargets.Target): String {
+        val kind = if (target.primary) "车机内部共享存储" else "外接 U 盘 / SD 卡"
+        val writable = !target.readOnly && runCatching { target.directory.canWrite() }.getOrDefault(false)
+        val status = when {
+            target.readOnly -> "只读"
+            writable -> "可写"
+            target.isMediaRwInternal -> "系统挂载（可能受限）"
+            else -> "权限待测"
+        }
+        val fs = target.fsType?.let { " · $it" }.orEmpty()
+        val total = runCatching { target.directory.totalSpace }.getOrDefault(0L)
+        val usable = runCatching { target.directory.usableSpace }.getOrDefault(0L)
+        val space = if (total > 0L) " · 可用 ${formatByteSize(usable)} / ${formatByteSize(total)}" else ""
+        return "$kind [$status$fs$space]\n${target.directory.path}"
+    }
+
+    private fun formatByteSize(bytes: Long): String = when {
+        bytes >= 1024L * 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+        bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
+        else -> "$bytes B"
     }
 
     private fun showSelfCheck() {
         val appContext = applicationContext
         worker.execute {
             val report = AutoConnectSelfCheck.report(appContext) + "\n\n" +
+                StartupDiagnosticSnapshot.report(appContext) + "\n\n" +
                 AutoConnectDiagnostics.report(appContext)
             runOnUiThread {
                 if (isFinishing) return@runOnUiThread

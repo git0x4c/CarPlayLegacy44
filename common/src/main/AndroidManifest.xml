@@ -24,6 +24,7 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <application>
         <activity android:name="com.shilapi.xcertplay.legacy.LegacyHomeActivity"
+            android:label="@string/app_name"
             android:exported="true" android:launchMode="singleTop"
             android:screenOrientation="fullSensor"
             android:configChanges="density|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
@@ -111,6 +112,8 @@
                 <!-- Cold-boot actions used by quick-boot head-unit images that never send BOOT_COMPLETED. -->
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.mediatek.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.android.quickboot.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
 
@@ -121,6 +124,7 @@
             <intent-filter>
                 <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
                 <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED" />
+                <action android:name="android.bluetooth.adapter.action.STATE_CHANGED" />
             </intent-filter>
         </receiver>
     </application>

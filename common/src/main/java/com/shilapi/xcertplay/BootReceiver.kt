@@ -26,9 +26,9 @@ class BootReceiver : BroadcastReceiver() {
         ) {
             try {
                 DiPlaySessionService.startSilentConnect(context)
-                StartupDiagnosticSnapshot.launchResult(context)
+                StartupDiagnosticSnapshot.launchResult(context, resultLabel = "silent-service-started")
             } catch (error: RuntimeException) {
-                StartupDiagnosticSnapshot.launchResult(context, error)
+                StartupDiagnosticSnapshot.launchResult(context, failure = error)
                 Log.w(TAG, "Boot silent connect could not start DiPlaySessionService", error)
             }
             return
@@ -56,6 +56,8 @@ class BootReceiver : BroadcastReceiver() {
         val QUICK_BOOT_ACTIONS = setOf(
             "android.intent.action.QUICKBOOT_POWERON",
             "com.htc.intent.action.QUICKBOOT_POWERON",
+            "com.mediatek.intent.action.QUICKBOOT_POWERON",
+            "com.android.quickboot.action.BOOT_COMPLETED",
         )
     }
 }

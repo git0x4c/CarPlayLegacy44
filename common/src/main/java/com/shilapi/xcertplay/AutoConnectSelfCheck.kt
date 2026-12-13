@@ -86,6 +86,7 @@ internal object AutoConnectSelfCheck {
         return "Auto-connect self check: verdict=$verdict transport=${if (wireless) "wireless" else "USB"} " +
             "autoConnect=${DiPlayPreferences.autoConnect(context)} " +
             "openAfterBoot=${AirPlayPersistence.loadAutoStartOnBoot(context)} " +
+            "silentBackground=${AirPlayPersistence.loadSilentBackgroundConnect(context)} " +
             "autoStartHotspot=${DiPlayPreferences.autoStartHotspot(context)} " +
             "hotspotMode=$mode apState=${apState ?: "unreadable"} " +
             "profileSaved=${profileError == null} " +

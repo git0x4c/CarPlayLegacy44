@@ -44,6 +44,10 @@ class LegacySettingsActivityTest {
             texts.any { it.contains("静默后台连接") },
         )
         assertTrue(
+            "settings must expose mounted USB viewer button: $texts",
+            texts.any { it.contains("查看已挂载 U 盘") },
+        )
+        assertTrue(
             "settings must expose quick-assist pill toggle: $texts",
             texts.any { it.contains("投屏边缘快捷浮球") },
         )

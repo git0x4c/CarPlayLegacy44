@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -49,6 +50,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class DiPlaySessionService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val silentStarting = AtomicBoolean(false)
+    @Volatile private var destroyed = false
     @Volatile private var silentController: CarPlayController? = null
     @Volatile private var silentSink: AndroidMediaSink? = null
     private var screenOnReceiver: BroadcastReceiver? = null
@@ -64,6 +66,7 @@ class DiPlaySessionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        destroyed = false
         registerScreenOnReceiver()
     }
 
@@ -119,6 +122,7 @@ class DiPlaySessionService : Service() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         mainHandler.removeCallbacks(silentTimeout)
         unregisterScreenOnReceiver()
         if (CarPlayBackgroundSession.isOwner(this)) {
@@ -156,8 +160,11 @@ class DiPlaySessionService : Service() {
     }
 
     private fun runSilentConnect(app: Context) {
-        if (CarPlayBackgroundSession.hasSession()) return
+        if (destroyed || CarPlayBackgroundSession.hasSession()) return
         DiPlayBootstrap.ensure(app)
+        awaitBluetoothAdapterEnabled(app, timeoutMillis = 20_000L)
+        if (destroyed || CarPlayBackgroundSession.hasSession()) return
+
         LegacyAutoSetup.tryAutoSelectSingleIphone(app)
         LegacyAutoSetup.tryAutoReadHotspotProfile(app)
 
@@ -168,31 +175,32 @@ class DiPlaySessionService : Service() {
                 AirPlayPersistence.loadManualHotspotPassphrase(app),
             ) == null
         val phoneAddress = DiPlayPreferences.phoneAddress(app)
-        val hotspotState = if (mode == WirelessHotspotMode.MANUAL) {
-            CarHotspotTools.readState(app) ?: when (CarHotspotStatus.isEnabled(app)) {
-                true -> CarHotspotState.ENABLED
-                false -> CarHotspotState.DISABLED
-                null -> null
-            }
-        } else {
-            null
+        var decision = evaluateSilentDecision(app, mode, profileSaved, phoneAddress)
+        var hotspotWaitSteps = 0
+        while (decision == AutoConnectAction.WAIT_FOR_HOTSPOT &&
+            hotspotWaitSteps++ < SILENT_HOTSPOT_WAIT_STEPS &&
+            !destroyed &&
+            !CarPlayBackgroundSession.hasSession()
+        ) {
+            Thread.sleep(2_000L)
+            decision = evaluateSilentDecision(app, mode, profileSaved, phoneAddress)
         }
-        val decision = AutoConnectPolicy.decide(
-            hotspotMode = mode,
-            hotspotState = hotspotState,
-            autoStartHotspot = DiPlayPreferences.autoStartHotspot(app),
-            hotspotProfileSaved = profileSaved,
-            phoneSelected = phoneAddress != null,
-            sessionRunning = CarPlayBackgroundSession.hasSession(),
-        )
+        if (destroyed || CarPlayBackgroundSession.hasSession()) return
         if (decision == AutoConnectAction.SKIP || decision == AutoConnectAction.NEEDS_SETUP) {
             AutoConnectDiagnostics.record(app, "silent-aborted", decision.name)
             mainHandler.post { if (!CarPlayBackgroundSession.hasSession()) stopSelf() }
             return
         }
         if (decision == AutoConnectAction.START_HOTSPOT) {
-            val res = CarHotspotTools.start(app, timeoutMillis = 20_000L)
-            if (res !is CarHotspotStartResult.Enabled && res !is CarHotspotStartResult.AlreadyEnabled) {
+            var ready = isHotspotStarted(CarHotspotTools.start(app, timeoutMillis = 20_000L))
+            if (!ready && !destroyed) {
+                Thread.sleep(2_500L)
+                if (!destroyed && !CarPlayBackgroundSession.hasSession()) {
+                    ready = isHotspotStarted(CarHotspotTools.start(app, timeoutMillis = 20_000L))
+                }
+            }
+            if (destroyed || CarPlayBackgroundSession.hasSession()) return
+            if (!ready) {
                 AutoConnectDiagnostics.record(app, "silent-hotspot-failed")
                 mainHandler.post { if (!CarPlayBackgroundSession.hasSession()) stopSelf() }
                 return
@@ -348,6 +356,48 @@ class DiPlaySessionService : Service() {
         controller.start()
     }
 
+    private fun awaitBluetoothAdapterEnabled(app: Context, timeoutMillis: Long) {
+        val adapter = runCatching {
+            app.systemService(BluetoothManager::class.java, "bluetooth")?.adapter
+        }.getOrNull() ?: return
+        val deadline = System.nanoTime() + timeoutMillis * 1_000_000L
+        while (!destroyed &&
+            !CarPlayBackgroundSession.hasSession() &&
+            !runCatching { adapter.isEnabled }.getOrDefault(false) &&
+            System.nanoTime() < deadline
+        ) {
+            Thread.sleep(500L)
+        }
+    }
+
+    private fun evaluateSilentDecision(
+        app: Context,
+        mode: WirelessHotspotMode,
+        profileSaved: Boolean,
+        phoneAddress: String?,
+    ): AutoConnectAction {
+        val hotspotState = if (mode == WirelessHotspotMode.MANUAL) {
+            CarHotspotTools.readState(app) ?: when (CarHotspotStatus.isEnabled(app)) {
+                true -> CarHotspotState.ENABLED
+                false -> CarHotspotState.DISABLED
+                null -> null
+            }
+        } else {
+            null
+        }
+        return AutoConnectPolicy.decide(
+            hotspotMode = mode,
+            hotspotState = hotspotState,
+            autoStartHotspot = DiPlayPreferences.autoStartHotspot(app),
+            hotspotProfileSaved = profileSaved,
+            phoneSelected = phoneAddress != null,
+            sessionRunning = CarPlayBackgroundSession.hasSession(),
+        )
+    }
+
+    private fun isHotspotStarted(result: CarHotspotStartResult): Boolean =
+        result is CarHotspotStartResult.Enabled || result is CarHotspotStartResult.AlreadyEnabled
+
     private fun stopSilentOwnedSession(completion: () -> Unit = {}) {
         val c = silentController
         val s = silentSink
@@ -407,6 +457,7 @@ class DiPlaySessionService : Service() {
         const val ACTION_SILENT_CONNECT = "com.carplaylegacy44.SILENT_CONNECT"
         private const val CHANNEL = "diplay_connection"
         private const val SILENT_CONNECT_TIMEOUT_MILLIS = 90_000L
+        private const val SILENT_HOTSPOT_WAIT_STEPS = 15
 
         fun startSilentConnect(context: Context) {
             val intent = Intent(context, DiPlaySessionService::class.java).setAction(ACTION_SILENT_CONNECT)

@@ -42,6 +42,8 @@ class LegacyDiagnosticExportTest {
         val result = LegacyDiagnosticExport.export(app, "CarPlayLegacy44-report-test.txt")
         val file = File(result.path)
         assertTrue("export must produce a readable file: ${result.path}", file.isFile)
+        assertTrue("export must report non-zero byte size", result.sizeBytes > 0L)
+        assertTrue(file.length() == result.sizeBytes)
         assertTrue(file.readText().contains("--- CarPlayLegacy44 diagnostics ---"))
     }
 }

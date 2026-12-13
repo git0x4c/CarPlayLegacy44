@@ -18,6 +18,8 @@ class StartupDiagnosticSnapshotTest {
     @Before fun reset() {
         app.getSharedPreferences("diplay_startup_diagnostics", Context.MODE_PRIVATE).edit().clear().commit()
         AirPlayPersistence.saveAutoStartOnBoot(app, false)
+        AirPlayPersistence.saveSilentBackgroundConnect(app, false)
+        DiPlayPreferences.saveAutoConnect(app, false)
     }
 
     @Test fun disabledBootIsRecordedWithoutLaunchingOrChangingTheSetting() {
@@ -82,5 +84,86 @@ class StartupDiagnosticSnapshotTest {
     @Test fun unrelatedBroadcastsDoNotCreateOrOverwriteBootEvidence() {
         BootReceiver().onReceive(app, Intent("custom.intent.token=secret"))
         assertTrue(StartupDiagnosticSnapshot.report(app).contains("received=false"))
+    }
+
+    @Test fun bootWithAutoConnectAndVisibleModeLaunchesHomeActivity() {
+        AirPlayPersistence.saveAutoStartOnBoot(app, true)
+        DiPlayPreferences.saveAutoConnect(app, true)
+        AirPlayPersistence.saveSilentBackgroundConnect(app, false)
+        var launch: Intent? = null
+        val context = object : ContextWrapper(app) {
+            override fun startActivity(intent: Intent) { launch = intent }
+        }
+        BootReceiver().onReceive(context, Intent("com.mediatek.intent.action.QUICKBOOT_POWERON"))
+        assertEquals(
+            com.shilapi.xcertplay.legacy.LegacyHomeActivity::class.java.name,
+            launch!!.component!!.className,
+        )
+        assertTrue(StartupDiagnosticSnapshot.report(app).contains("source=quickboot"))
+        assertTrue(StartupDiagnosticSnapshot.report(app).contains("launchResult=startActivity-returned"))
+    }
+
+    @Test fun bootWithExplicitSilentModeStartsServiceAndRecordsDistinctResult() {
+        AirPlayPersistence.saveAutoStartOnBoot(app, true)
+        DiPlayPreferences.saveAutoConnect(app, true)
+        AirPlayPersistence.saveSilentBackgroundConnect(app, true)
+        var startedService: Intent? = null
+        var startedActivity = false
+        val context = object : ContextWrapper(app) {
+            override fun startActivity(intent: Intent) { startedActivity = true }
+            override fun startService(service: Intent): android.content.ComponentName? {
+                startedService = service
+                return service.component
+            }
+            override fun startForegroundService(service: Intent): android.content.ComponentName? {
+                startedService = service
+                return service.component
+            }
+        }
+        BootReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertFalse(startedActivity)
+        assertEquals(DiPlaySessionService.ACTION_SILENT_CONNECT, startedService?.action)
+        assertTrue(StartupDiagnosticSnapshot.report(app).contains("launchResult=silent-service-started"))
+    }
+
+    @Test fun rtcResetAcrossNewKernelBootDoesNotFalselyDebounce() {
+        StartupDiagnosticSnapshot.received(
+            context = app,
+            launchEnabled = true,
+            source = "boot",
+            nowWallMs = 15_000L,
+            nowElapsedMs = 15_000L,
+            currentBootId = "boot-uuid-1",
+        )
+        // Same kernel boot within 30s -> debounced.
+        assertTrue(
+            StartupDiagnosticSnapshot.launchedRecently(
+                context = app,
+                now = 20_000L,
+                windowMillis = 30_000L,
+                nowElapsedMs = 20_000L,
+                currentBootId = "boot-uuid-1",
+            ),
+        )
+        // Next cold boot with RTC reset back to 1970 (16_000ms) -> new bootId -> NOT debounced.
+        assertFalse(
+            StartupDiagnosticSnapshot.launchedRecently(
+                context = app,
+                now = 16_000L,
+                windowMillis = 30_000L,
+                nowElapsedMs = 16_000L,
+                currentBootId = "boot-uuid-2",
+            ),
+        )
+        // Even without bootId, monotonic clock reset across reboot -> NOT debounced.
+        assertFalse(
+            StartupDiagnosticSnapshot.launchedRecently(
+                context = app,
+                now = 16_000L,
+                windowMillis = 30_000L,
+                nowElapsedMs = 12_000L,
+                currentBootId = null,
+            ),
+        )
     }
 }

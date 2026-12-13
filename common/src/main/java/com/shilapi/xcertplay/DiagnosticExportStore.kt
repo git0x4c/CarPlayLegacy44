@@ -1,45 +1,110 @@
 package com.shilapi.xcertplay
 
-import android.content.Context
-import java.io.File
 import android.content.ContentResolver
 import android.content.ContentValues
+import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
-import java.io.IOException
+import java.io.File
+import java.io.FileDescriptor
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 
 /** Saves an app-owned report without depending on an OEM's document-picker activity. */
 internal object DiagnosticExportStore {
-    fun saveSelected(context: Context, target: DiagnosticStorageTargets.Target, fileName: String, report: String): Uri {
+    internal const val DEFAULT_FOLDER_NAME = "DiPlay-diagnostics"
+
+    fun saveSelected(
+        context: Context,
+        target: DiagnosticStorageTargets.Target,
+        fileName: String,
+        report: String,
+        folderName: String = DEFAULT_FOLDER_NAME,
+    ): Uri {
         val current = DiagnosticStorageTargets.discover(context).firstOrNull {
             it.directory == target.directory && it.identity == target.identity
         } ?: throw IOException("Selected storage is no longer mounted")
         if (current.readOnly) throw IOException("Selected storage is read-only")
-        return Uri.fromFile(writeSelectedDirectory(current.directory, fileName, report))
+        return Uri.fromFile(writeSelectedDirectory(current.directory, fileName, report, folderName))
     }
 
     /** Never recreate a vanished volume root or overwrite an existing report. */
-    internal fun writeSelectedDirectory(root: File, fileName: String, report: String): File {
-        require(fileName.isNotBlank() && fileName != "." && fileName != ".." && File(fileName).name == fileName)
+    internal fun writeSelectedDirectory(
+        root: File,
+        fileName: String,
+        report: String,
+        folderName: String = DEFAULT_FOLDER_NAME,
+        syncFd: (FileDescriptor) -> Unit = { it.sync() },
+    ): File {
+        requireSafeName(fileName)
+        requireSafeName(folderName)
         if (!root.isDirectory) throw IOException("Selected storage is unavailable")
-        val folder = File(root, "DiPlay-diagnostics")
-        if (!folder.isDirectory && !folder.mkdir()) throw IOException("Selected storage is not writable")
-        if (folder.canonicalFile.parentFile != root.canonicalFile) throw IOException("Invalid diagnostic directory")
-        val file = File(folder, fileName)
-        if (!file.createNewFile()) throw IOException("Report already exists; no file was overwritten")
+        val folder = File(root, folderName)
+        val createdFolder = !folder.isDirectory
+        if (createdFolder && !folder.mkdir()) throw IOException("Selected storage is not writable")
         try {
-            val bytes = report.toByteArray(Charsets.UTF_8)
-            FileOutputStream(file).use { it.write(bytes); it.fd.sync() }
-            if (!file.readBytes().contentEquals(bytes)) throw IOException("Report verification failed")
+            if (folder.canonicalFile.parentFile != root.canonicalFile) {
+                throw IOException("Invalid diagnostic directory")
+            }
+            return writeNewVerifiedFile(folder, fileName, report, syncFd)
         } catch (error: Exception) {
-            file.delete() // Only the file created by this operation.
+            if (createdFolder) runCatching { folder.delete() }
+            throw error
+        }
+    }
+
+    /** Writes a new UTF-8 file with best-effort fsync and streaming 8 KiB verification. */
+    internal fun writeNewVerifiedFile(
+        folder: File,
+        fileName: String,
+        report: String,
+        syncFd: (FileDescriptor) -> Unit = { it.sync() },
+    ): File {
+        requireSafeName(fileName)
+        if (!folder.isDirectory && !folder.mkdirs()) throw IOException("Report directory is not writable")
+        val file = File(folder, fileName)
+        if (file.exists()) throw IOException("Report already exists; no file was overwritten")
+        val bytes = report.toByteArray(Charsets.UTF_8)
+        var opened = false
+        try {
+            FileOutputStream(file).use { out ->
+                opened = true
+                out.write(bytes)
+                out.flush()
+                runCatching { syncFd(out.fd) }
+            }
+            if (!verifyFileBytes(file, bytes)) throw IOException("Report verification failed")
+        } catch (error: Exception) {
+            if (opened) runCatching { file.delete() }
             throw error
         }
         return file
+    }
+
+    private fun requireSafeName(name: String) {
+        require(name.isNotBlank() && name != "." && name != ".." && File(name).name == name)
+    }
+
+    private fun verifyFileBytes(file: File, expected: ByteArray): Boolean {
+        if (!file.isFile || file.length() != expected.size.toLong()) return false
+        val buffer = ByteArray(8 * 1024)
+        var offset = 0
+        FileInputStream(file).use { input ->
+            while (offset < expected.size) {
+                val read = input.read(buffer, 0, minOf(buffer.size, expected.size - offset))
+                if (read <= 0) return false
+                for (i in 0 until read) {
+                    if (buffer[i] != expected[offset + i]) return false
+                }
+                offset += read
+            }
+            if (input.read() != -1) return false
+        }
+        return offset == expected.size
     }
 
     /** API18: save directly to the shared user-storage root without DocumentsUI. */

@@ -31,6 +31,7 @@ import com.shilapi.xcertplay.DiPlayBootstrap
 import com.shilapi.xcertplay.DiPlayPreferences
 import com.shilapi.xcertplay.EXTRA_TRANSPORT_WIRELESS
 import com.shilapi.xcertplay.NightModePolicy
+import com.shilapi.xcertplay.StartupDiagnosticSnapshot
 import com.shilapi.xcertplay.compat.systemService
 import com.shilapi.xcertplay.network.CarHotspotReadResult
 import com.shilapi.xcertplay.network.CarHotspotStartResult
@@ -189,6 +190,7 @@ class LegacyHomeActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        AutoConnectTriggerState.legacyHomeVisible = true
         refreshStatus(force = true)
         handler.removeCallbacks(tick)
         handler.postDelayed(tick, 1000)
@@ -220,6 +222,7 @@ class LegacyHomeActivity : Activity() {
     }
 
     override fun onPause() {
+        AutoConnectTriggerState.legacyHomeVisible = false
         handler.removeCallbacks(tick)
         statusPolling = false
         handler.removeCallbacks(statusPoll)
@@ -447,7 +450,7 @@ class LegacyHomeActivity : Activity() {
             AirPlayPersistence.saveAutoStartOnBoot(this, checked)
             refreshStatus(force = true)
         }
-        silentSwitch = addToggleRow(card, "静默后台连接（连通后自动切全屏）") { checked ->
+        silentSwitch = addToggleRow(card, "静默后台连接（开机不弹首页，连通切全屏）") { checked ->
             AirPlayPersistence.saveSilentBackgroundConnect(this, checked)
             refreshStatus(force = true)
         }
@@ -476,10 +479,10 @@ class LegacyHomeActivity : Activity() {
         DiPlayPreferences.saveAutoConnect(this, true)
         DiPlayPreferences.saveAutoStartHotspot(this, true)
         AirPlayPersistence.saveAutoStartOnBoot(this, true)
-        AirPlayPersistence.saveSilentBackgroundConnect(this, true)
+        AirPlayPersistence.saveSilentBackgroundConnect(this, false)
         DiPlayPreferences.saveManualDisconnectPausedUntil(this, 0L)
         refreshStatus(force = true)
-        toast("已开启全部自动连接项（含上车静默连接）")
+        toast("已开启自动连接、自动热点与开机自启")
         maybeAutoConnect()
     }
 
@@ -678,7 +681,7 @@ class LegacyHomeActivity : Activity() {
         val adapter = systemService(BluetoothManager::class.java, "bluetooth")?.adapter
         val bluetoothOn = runCatching { adapter?.isEnabled == true }.getOrDefault(false)
         val iPhones = runCatching {
-            adapter?.bondedDevices?.count { it.name?.contains("iPhone", ignoreCase = true) == true } ?: 0
+            adapter?.bondedDevices?.count { LegacyAutoSetup.matchesIphoneName(it) } ?: 0
         }.getOrDefault(0)
         val mode = AirPlayPersistence.loadWirelessHotspotMode(context.applicationContext)
         val hotspot = if (mode == WirelessHotspotMode.MANUAL) {
@@ -928,7 +931,14 @@ class LegacyHomeActivity : Activity() {
                 .show()
             return
         }
-        val devices = runCatching { adapter.bondedDevices.sortedBy { it.name ?: "" } }.getOrDefault(emptyList())
+        val selectedAddress = DiPlayPreferences.phoneAddress(this)
+        val devices = runCatching {
+            adapter.bondedDevices.orEmpty().sortedWith(
+                compareByDescending<android.bluetooth.BluetoothDevice> { LegacyAutoSetup.isDeviceConnected(it) }
+                    .thenByDescending { LegacyAutoSetup.matchesIphoneName(it) }
+                    .thenBy { (LegacyAutoSetup.deviceDisplayName(it) ?: "").lowercase() },
+            )
+        }.getOrDefault(emptyList())
         if (devices.isEmpty()) {
             AlertDialog.Builder(this)
                 .setTitle("没有已配对的 iPhone")
@@ -937,11 +947,18 @@ class LegacyHomeActivity : Activity() {
                 .show()
             return
         }
+        val labels = devices.map { device ->
+            val name = LegacyAutoSetup.deviceDisplayName(device) ?: "已配对设备"
+            val prefix = if (selectedAddress != null && selectedAddress.equals(device.address, ignoreCase = true)) "✓ " else ""
+            val suffix = if (LegacyAutoSetup.isDeviceConnected(device)) "（已连接）" else ""
+            "$prefix$name$suffix"
+        }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("选择 iPhone")
-            .setItems(devices.map { it.name ?: "已配对设备" }.toTypedArray()) { _, index ->
+            .setItems(labels) { _, index ->
                 val device = devices[index]
-                DiPlayPreferences.savePhone(this, device.address, device.name ?: "iPhone")
+                val cleanName = LegacyAutoSetup.deviceDisplayName(device) ?: "iPhone"
+                DiPlayPreferences.savePhone(this, device.address, cleanName)
                 refreshStatus(force = true)
             }
             .setNegativeButton("取消", null)
@@ -951,6 +968,7 @@ class LegacyHomeActivity : Activity() {
     private fun showDiagnostics() {
         worker.execute {
             val report = AutoConnectSelfCheck.report(applicationContext) + "\n\n" +
+                StartupDiagnosticSnapshot.report(applicationContext) + "\n\n" +
                 AutoConnectDiagnostics.report(applicationContext)
             handler.post {
                 if (isFinishing) return@post
