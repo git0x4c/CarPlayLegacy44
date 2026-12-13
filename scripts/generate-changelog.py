@@ -27,10 +27,10 @@ ROOT = Path(__file__).resolve().parents[1]
 CHANGELOG_PATH = ROOT / "CHANGELOG.md"
 
 COMMIT_GROUPS = [
-    ("Added", re.compile(r"^feat(?:\([^)]+\))?!?:\s*(.+)$", re.IGNORECASE)),
-    ("Fixed", re.compile(r"^fix(?:\([^)]+\))?!?:\s*(.+)$", re.IGNORECASE)),
-    ("Performance & Refactor", re.compile(r"^(?:perf|refactor)(?:\([^)]+\))?!?:\s*(.+)$", re.IGNORECASE)),
-    ("Docs & CI", re.compile(r"^(?:docs|ci|build|test|chore)(?:\([^)]+\))?!?:\s*(.+)$", re.IGNORECASE)),
+    ("新增功能", re.compile(r"^feat(?:\([^)]+\))?!?:(?:\s*)(.+)$", re.IGNORECASE)),
+    ("问题修复", re.compile(r"^fix(?:\([^)]+\))?!?:(?:\s*)(.+)$", re.IGNORECASE)),
+    ("性能优化与重构", re.compile(r"^(?:perf|refactor)(?:\([^)]+\))?!?:(?:\s*)(.+)$", re.IGNORECASE)),
+    ("文档与构建", re.compile(r"^(?:docs|ci|build|test|chore)(?:\([^)]+\))?!?:(?:\s*)(.+)$", re.IGNORECASE)),
 ]
 
 
@@ -63,11 +63,11 @@ def collect_commits(since_tag: str | None, until_ref: str = "HEAD") -> dict[str,
     cmd.append(rev_range)
     raw = run_git(*cmd)
     grouped: dict[str, list[str]] = {
-        "Added": [],
-        "Fixed": [],
-        "Performance & Refactor": [],
-        "Docs & CI": [],
-        "Other": [],
+        "新增功能": [],
+        "问题修复": [],
+        "性能优化与重构": [],
+        "文档与构建": [],
+        "其他提交": [],
     }
     for line in raw.splitlines():
         if "\t" not in line:
@@ -84,7 +84,7 @@ def collect_commits(since_tag: str | None, until_ref: str = "HEAD") -> dict[str,
                 matched = True
                 break
         if not matched:
-            grouped["Other"].append(f"- {subject} (`{short_sha}`)")
+            grouped["其他提交"].append(f"- {subject} (`{short_sha}`)")
     return {k: v for k, v in grouped.items() if v}
 
 
@@ -114,7 +114,7 @@ def sha256_file(path: Path) -> str:
 
 
 def human_size(size_bytes: int) -> str:
-    return f"{size_bytes / (1024 * 1024):.2f} MB ({size_bytes:,} bytes)"
+    return f"{size_bytes / (1024 * 1024):.2f} MB ({size_bytes:,} 字节)"
 
 
 def build_release_notes(
@@ -133,14 +133,12 @@ def build_release_notes(
     lines: list[str] = [f"# CarPlayLegacy44 {tag}", ""]
 
     if changelog_body:
-        lines.extend(["## What's Changed", "", changelog_body, ""])
+        lines.extend(["## 更新内容", "", changelog_body, ""])
     elif unreleased_body:
-        lines.extend(["## What's Changed", "", unreleased_body, ""])
+        lines.extend(["## 更新内容", "", unreleased_body, ""])
 
-    # Include commit-level summary whenever a previous v* tag defines a clean range, or as a
-    # fallback when CHANGELOG.md has no entry for this release.
     if commits and (prev is not None or (not changelog_body and not unreleased_body)):
-        heading = f"## Commit Summary (since `{prev}`)" if prev else "## Recent Commits"
+        heading = f"## 提交记录（自 `{prev}` 起）" if prev else "## 最近提交"
         lines.extend([heading, ""])
         for group, items in commits.items():
             lines.append(f"### {group}")
@@ -151,20 +149,20 @@ def build_release_notes(
         digest = sha256_file(apk_path)
         size_str = human_size(apk_path.stat().st_size)
         signing_desc = (
-            "Release keystore (supports in-place upgrades)"
+            "正式发布签名（支持直接覆盖升级）"
             if signing_mode == "release"
-            else "Fallback debug key (uninstall previous different-signed APK before installing)"
+            else "回退调试签名（若先前版本签名不同需先卸载旧版）"
         )
         lines.extend([
-            "## Release Artifact",
+            "## 发布产物",
             "",
-            "| Field | Value |",
+            "| 项目 | 说明 |",
             "|---|---|",
-            f"| APK | `{apk_path.name}` |",
-            "| Package ID | `com.carplaylegacy44.app` |",
-            "| Target Platform | Android 4.3 / 4.4+ (`minSdk 18`, `armeabi-v7a`) |",
-            f"| Size | {size_str} |",
-            f"| Signing | {signing_desc} |",
+            f"| 安装包 | `{apk_path.name}` |",
+            "| 应用包名 | `com.carplaylegacy44.app` |",
+            "| 适用平台 | Android 4.3 / 4.4+（`minSdk 18`，32 位 ARMv7） |",
+            f"| 文件大小 | {size_str} |",
+            f"| 签名方式 | {signing_desc} |",
             f"| SHA-256 | `{digest}` |",
             "",
         ])
@@ -172,13 +170,12 @@ def build_release_notes(
     if audit_path and audit_path.is_file():
         audit_text = audit_path.read_text(encoding="utf-8").strip()
         if audit_text:
-            # Keep only concise summary lines (skip noisy individual hidden class dumps if long).
             summary_lines = [
                 ln for ln in audit_text.splitlines()
                 if not ln.strip().startswith("hidden:")
             ]
             lines.extend([
-                "## Android 4.4 (API 19) Dalvik Audit",
+                "## Android 4.4 (API 19) Dalvik 兼容性审计",
                 "",
                 "```text",
                 *summary_lines,
@@ -189,35 +186,35 @@ def build_release_notes(
     commit_sha = run_git("rev-parse", "HEAD") or "unknown"
     repo_url = "https://github.com/git0x4c/CarPlayLegacy44"
     source_lines = [
-        "## Source Code & Open-Source Compliance",
+        "## 源码与开源合规",
         "",
-        f"- **Source code**: {repo_url}/tree/{tag}",
-        f"- **Exact commit**: `{commit_sha}`",
+        f"- **版本源码**：{repo_url}/tree/{tag}",
+        f"- **对应提交**：`{commit_sha}`",
     ]
     if source_archive_path and source_archive_path.is_file():
         src_sha = sha256_file(source_archive_path)
         source_lines.append(
-            f"- **Corresponding Source archive**: `{source_archive_path.name}` (SHA-256: `{src_sha}`)"
+            f"- **完整源码包（Corresponding Source）**：`{source_archive_path.name}`（SHA-256：`{src_sha}`）"
         )
     else:
         source_lines.append(
-            f"- **Corresponding Source archive**: {repo_url}/archive/refs/tags/{tag}.tar.gz"
+            f"- **完整源码包（Corresponding Source）**：{repo_url}/archive/refs/tags/{tag}.tar.gz"
         )
     source_lines.extend([
-        "- **License**: GNU AGPL-3.0 (combined with GPL-3.0 components under GPL-3.0 Section 13 and Apache-2.0 / BSD-3-Clause / MIT components under their respective licenses)",
-        f"- **Third-party licenses**: [THIRD_PARTY_NOTICES.md]({repo_url}/blob/{tag}/THIRD_PARTY_NOTICES.md)",
-        "- **In-App Legal Notices**: Complete verbatim license texts (`AGPL-3.0`, `GPL-3.0`, `Apache-2.0`, `BSD-3-Clause`, `MIT`) and `THIRD_PARTY_NOTICES` are bundled inside the APK (`设置 → 关于 → 开源许可证与法律声明`).",
-        "- **Experimental MFi Material Notice**: Public source trees and source archives contain **no** MFi credentials. Standalone Release APKs built with `DIPLAY_AUTH_ASSETS_DIR` embed experimental non-certified identity assets (`assets/offline-mfi/`) that are extractable from the APK by design and do **not** represent official Apple MFi certification. Open-source licenses cover only the source code and do not grant third-party credential redistribution rights.",
+        "- **开源协议**：GNU AGPL-3.0（依据 GPL-3.0 第 13 条组合 GPL-3.0 组件，并遵循 Apache-2.0 / BSD-3-Clause / MIT 等依赖协议）",
+        f"- **第三方声明**：[THIRD_PARTY_NOTICES.md]({repo_url}/blob/{tag}/THIRD_PARTY_NOTICES.md)",
+        "- **应用内离线许可**：完整协议原文（`AGPL-3.0`、`GPL-3.0`、`Apache-2.0`、`BSD-3-Clause`、`MIT`）与第三方声明已内置于 APK（`设置 → 关于 → 开源许可证与法律声明`）。",
+        "- **实验性认证材料说明**：公开代码仓库与源码压缩包**不包含**任何 MFi 认证材料。通过 `DIPLAY_AUTH_ASSETS_DIR` 构建的独立 Release APK 内置实验性非官方认证文件（`assets/offline-mfi/`），按设计可从 APK 提取，**不代表** Apple 官方 MFi 认证；开源许可证仅覆盖源码部分，不授予第三方凭据再分发权利。",
         "",
-        "## Installation & Attribution",
+        "## 安装说明与致谢",
         "",
-        "- Install guide (Android 4.4.2): [docs/INSTALL-4.4.2.md](docs/INSTALL-4.4.2.md)",
-        "- Car test checklist: [docs/CAR-TEST.md](docs/CAR-TEST.md)",
-        "- Built on [CarLink](https://github.com/F-e-n-y-x/CarLink), "
-        "[DiPlay](https://github.com/shihabal3amri/DiPlay), "
-        "DiPlay Geely Android 4.3/4.4 port (`xikai6282`), "
-        "[xcertplay](https://github.com/shilapi/xcertplay), and "
-        "[JmDNS](https://github.com/jmdns/jmdns) — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).",
+        "- Android 4.4.2 车机安装指南：[docs/INSTALL-4.4.2.md](docs/INSTALL-4.4.2.md)",
+        "- 实车测试清单：[docs/CAR-TEST.md](docs/CAR-TEST.md)",
+        "- 本项目基于 [CarLink](https://github.com/F-e-n-y-x/CarLink)、"
+        "[DiPlay](https://github.com/shihabal3amri/DiPlay)、"
+        "DiPlay 吉利 Android 4.3/4.4 移植版（`xikai6282`）、"
+        "[xcertplay](https://github.com/shilapi/xcertplay) 与 "
+        "[JmDNS](https://github.com/jmdns/jmdns) 构建，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。",
         "",
     ])
     lines.extend(source_lines)
