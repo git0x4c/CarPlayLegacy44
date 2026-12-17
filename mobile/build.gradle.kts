@@ -25,8 +25,8 @@ android {
         // API 18/19 predates native multidex; keep the launcher installable on Android 4.3/4.4.
         multiDexEnabled = true
         targetSdk = 37
-        versionCode = 12
-        versionName = "0.1.8.beta2"
+        versionCode = 13
+        versionName = "0.1.8"
         manifestPlaceholders["diplayAppLabel"] = "@string/app_name"
         if (!includeAllAbis) {
             ndk { abiFilters += "armeabi-v7a" }

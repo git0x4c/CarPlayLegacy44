@@ -12,7 +12,7 @@ body:
     attributes:
       label: CarPlayLegacy44 版本 (Version)
       description: 设置 → 关于 中的版本号或提交哈希
-      placeholder: "0.1.7"
+      placeholder: "0.1.8"
     validations:
       required: true
   - type: input

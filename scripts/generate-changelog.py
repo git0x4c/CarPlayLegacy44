@@ -46,11 +46,22 @@ def run_git(*args: str) -> str:
     return res.stdout.strip()
 
 
+PRERELEASE_RE = re.compile(r"(alpha|beta|rc|pre)", re.IGNORECASE)
+
+
+def is_prerelease_tag(tag: str) -> bool:
+    return bool(PRERELEASE_RE.search(tag))
+
+
 def previous_tag(current_tag: str) -> str | None:
     tags = [t for t in run_git("tag", "--list", "v*", "--sort=-creatordate").splitlines() if t]
+    skip_prereleases = not is_prerelease_tag(current_tag)
     for tag in tags:
-        if tag != current_tag:
-            return tag
+        if tag == current_tag:
+            continue
+        if skip_prereleases and is_prerelease_tag(tag):
+            continue
+        return tag
     return None
 
 
