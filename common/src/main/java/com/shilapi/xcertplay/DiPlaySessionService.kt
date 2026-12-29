@@ -73,10 +73,7 @@ class DiPlaySessionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             mainHandler.removeCallbacks(silentTimeout)
-            DiPlayPreferences.saveManualDisconnectPausedUntil(
-                applicationContext,
-                System.currentTimeMillis() + com.shilapi.xcertplay.legacy.AutoConnectPause.MANUAL_PAUSE_MILLIS,
-            )
+            DiPlayPreferences.pauseManualDisconnect(applicationContext)
             CarPlayBackgroundSession.stop()
             stopSelf()
             return START_NOT_STICKY
@@ -192,11 +189,16 @@ class DiPlaySessionService : Service() {
             return
         }
         if (decision == AutoConnectAction.START_HOTSPOT) {
-            var ready = isHotspotStarted(CarHotspotTools.start(app, timeoutMillis = 20_000L))
+            val disableWifi = AirPlayPersistence.loadDisableWifiBeforeAp(app)
+            var ready = isHotspotStarted(
+                CarHotspotTools.start(app, timeoutMillis = 20_000L, disableWifiClientFirst = disableWifi),
+            )
             if (!ready && !destroyed) {
                 Thread.sleep(2_500L)
                 if (!destroyed && !CarPlayBackgroundSession.hasSession()) {
-                    ready = isHotspotStarted(CarHotspotTools.start(app, timeoutMillis = 20_000L))
+                    ready = isHotspotStarted(
+                        CarHotspotTools.start(app, timeoutMillis = 20_000L, disableWifiClientFirst = disableWifi),
+                    )
                 }
             }
             if (destroyed || CarPlayBackgroundSession.hasSession()) return
@@ -277,6 +279,8 @@ class DiPlaySessionService : Service() {
             locationReportingEnabled = false,
             autoStartManualHotspot = DiPlayPreferences.autoStartHotspot(app),
             unattendedStart = true,
+            fallbackToManualHotspotOnP2pFailure = AirPlayPersistence.loadHotspotP2pFallbackToManual(app),
+            disableWifiBeforeAp = AirPlayPersistence.loadDisableWifiBeforeAp(app),
         )
         val sink = AndroidMediaSink(
             surface = null,
@@ -336,6 +340,22 @@ class DiPlaySessionService : Service() {
             clearPairRecord = { AirPlayPersistence.clearLockdownRecord(app) },
             geelyBluetoothEnabled = AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(app),
         )
+        controller.deviceTimeListener = { update ->
+            update.toUtcEpochMillis()?.let { utcMs ->
+                PhoneSyncedClock.updateFromExternal(
+                    context = app,
+                    utcEpochMillis = utcMs,
+                    tzOffsetMinutes = update.totalTimezoneOffsetMinutes(),
+                    source = "iap2",
+                )
+            }
+        }
+        controller.p2pFallbackListener = {
+            if (it.contains("unsupported", ignoreCase = true)) {
+                AirPlayPersistence.saveP2pFirmwareUnsupported(app, true)
+            }
+            AutoConnectDiagnostics.record(app, "p2p-fallback-manual")
+        }
         silentController = controller
         silentSink = sink
         val display = CarPlaySessionDisplay(

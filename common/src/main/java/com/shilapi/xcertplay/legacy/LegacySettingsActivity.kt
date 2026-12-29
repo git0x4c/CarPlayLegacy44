@@ -15,15 +15,19 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import com.shilapi.xcertplay.AirPlayPersistence
+import com.shilapi.xcertplay.AudioChannelPreview
 import com.shilapi.xcertplay.AutoConnectDiagnostics
 import com.shilapi.xcertplay.AutoConnectSelfCheck
 import com.shilapi.xcertplay.CarPlayBackgroundSession
 import com.shilapi.xcertplay.CarPlayHostActivity
+import com.shilapi.xcertplay.DiPlayPreferences
 import com.shilapi.xcertplay.DiagnosticStorageTargets
 import com.shilapi.xcertplay.EXTRA_TRANSPORT_WIRELESS
 import com.shilapi.xcertplay.MountedStorageBrowser
 import com.shilapi.xcertplay.NightModePolicy
+import com.shilapi.xcertplay.PhoneSyncedClock
 import com.shilapi.xcertplay.StartupDiagnosticSnapshot
+import com.shilapi.xcertplay.airplay.CarPlaySize
 import com.shilapi.xcertplay.media.GeelyAudioCapabilities
 import com.shilapi.xcertplay.media.MediaAudioBuffer
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
@@ -37,18 +41,36 @@ import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
  */
 class LegacySettingsActivity : Activity() {
     private lateinit var reconnectBanner: View
+    private lateinit var transportValue: TextView
     private lateinit var hotspotModeValue: TextView
+    private lateinit var p2pFallbackSwitch: Switch
+    private lateinit var disableWifiBeforeApSwitch: Switch
+    private lateinit var manualHotspotValue: TextView
+    private lateinit var trustedPhonesValue: TextView
     private lateinit var silentConnectSwitch: Switch
+    private lateinit var bootDelayValue: TextView
+
     private lateinit var scaleValue: TextView
+    private lateinit var uiSizeValue: TextView
     private lateinit var fpsValue: TextView
     private lateinit var nightModeValue: TextView
+    private lateinit var nightWindowValue: TextView
+    private lateinit var safeAreaValue: TextView
+    private lateinit var oemLabelValue: TextView
+    private lateinit var rhdSwitch: Switch
     private lateinit var hevcSwitch: Switch
     private lateinit var quickAssistSwitch: Switch
     private lateinit var defaultLogSwitch: Switch
+
     private lateinit var carBluetoothAudioSwitch: Switch
     private lateinit var bufferValue: TextView
+    private lateinit var steeringKeysValue: TextView
     private var geelyRoutingSwitch: Switch? = null
 
+    private lateinit var offlineClockValue: TextView
+    private lateinit var storageHealthCaption: TextView
+
+    private var audioPreview: AudioChannelPreview? = null
     private var refreshingValues = false
     private var reconnectNeeded = false
 
@@ -58,6 +80,8 @@ class LegacySettingsActivity : Activity() {
 
     private val scales = listOf(10, 8, 6)
     private val scaleLabels = listOf("原始分辨率", "80%（更轻）", "60%（最轻）")
+    private val bootDelays = listOf(0, 3, 5, 8)
+    private val bootDelayLabels = listOf("不延迟（立即启动）", "延迟 3 秒", "延迟 5 秒（推荐慢开机车机）", "延迟 8 秒")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,6 +94,8 @@ class LegacySettingsActivity : Activity() {
     }
 
     override fun onDestroy() {
+        runCatching { audioPreview?.close() }
+        audioPreview = null
         worker.shutdownNow()
         super.onDestroy()
     }
@@ -90,7 +116,7 @@ class LegacySettingsActivity : Activity() {
         }
         val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         titleCol.addView(text("设置", 26, LegacyUiTheme.TEXT, bold = true))
-        titleCol.addView(text("实时保存 · 适配旧车机触控", 13, LegacyUiTheme.MUTED), marginTop(2))
+        titleCol.addView(text("实时保存 · 离线车机友好 · 适配旧车机触控", 13, LegacyUiTheme.MUTED), marginTop(2))
         header.addView(titleCol, LinearLayout.LayoutParams(0, WRAP, 1f))
         header.addView(headerButton("返回") { finish() }, LinearLayout.LayoutParams(dp(100), dp(44)))
         root.addView(header)
@@ -103,31 +129,61 @@ class LegacySettingsActivity : Activity() {
 
         // ---- Card 1: 连接与自动化 ----
         val connectCard = cardContainer("连接与自动化")
-        hotspotModeValue = valueRow(connectCard, "热点方式", first = true) {
+        transportValue = valueRow(connectCard, "连接方式", first = true) {
+            val current = if (AirPlayPersistence.loadWirelessEnabled(this)) 0 else 1
+            choose("连接方式", listOf("无线 CarPlay（推荐）", "有线 USB CarPlay（实验性兜底）"), current) { index ->
+                AirPlayPersistence.saveWirelessEnabled(this, index == 0)
+                markReconnectNeeded()
+                refreshValues()
+            }
+        }
+        hotspotModeValue = valueRow(connectCard, "热点方式") {
             val modes = listOf(WirelessHotspotMode.MANUAL, WirelessHotspotMode.WIFI_P2P)
             val labels = listOf("车机原厂热点", "本地直连（不接管手机流量）")
             val current = modes.indexOf(AirPlayPersistence.loadWirelessHotspotMode(this)).coerceAtLeast(0)
             choose("热点方式", labels, current) { index ->
                 AirPlayPersistence.saveWirelessHotspotMode(this, modes[index])
+                if (modes[index] == WirelessHotspotMode.WIFI_P2P) {
+                    AirPlayPersistence.saveP2pFirmwareUnsupported(this, false)
+                }
                 markReconnectNeeded()
                 refreshValues()
             }
         }
         connectCard.addView(
             caption(
-                "本地直连：用 Wi-Fi Direct 组直连手机，手机可继续使用移动数据；部分旧车机固件不支持建组，失败时切回车机原厂热点。",
+                "本地直连：用 Wi-Fi Direct 直连手机，手机继续使用 4G/5G 流量；老车机固件不支持建组时可自动回退到已保存的车机原厂热点。",
             ),
             marginTop(2),
         )
+        p2pFallbackSwitch = toggleRow(connectCard, "本地直连失败时自动回退车机原厂热点") { checked ->
+            AirPlayPersistence.saveHotspotP2pFallbackToManual(this, checked)
+        }
+        disableWifiBeforeApSwitch = toggleRow(connectCard, "自动开热点前先关闭 Wi-Fi（防单射频冲突）") { checked ->
+            AirPlayPersistence.saveDisableWifiBeforeAp(this, checked)
+        }
+        manualHotspotValue = valueRow(connectCard, "手动填写 / 编辑车机热点") {
+            LegacySettingsDialogs.showManualHotspotEditor(this) {
+                markReconnectNeeded()
+                refreshValues()
+            }
+        }
+        valueRow(connectCard, "断网车机 · 手机保网向导（4G/5G 不掉线）") {
+            StaticIpGuideCalculator.showDialog(this)
+        }.text = "查看参数"
+        trustedPhonesValue = valueRow(connectCard, "常用 iPhone 管理（多手机自动切换）") {
+            LegacySettingsDialogs.showTrustedPhonesDialog(this) { refreshValues() }
+        }
         silentConnectSwitch = toggleRow(connectCard, "静默后台连接（开机不弹首页）") { checked ->
             AirPlayPersistence.saveSilentBackgroundConnect(this, checked)
         }
-        connectCard.addView(
-            caption(
-                "默认关闭：开机时打开首页并自动连接。开启后开机仅在后台静默连接、不弹出首页，待 CarPlay 连通后再切全屏。",
-            ),
-            marginTop(2),
-        )
+        bootDelayValue = valueRow(connectCard, "开机自启延迟") {
+            val current = bootDelays.indexOf(AirPlayPersistence.loadBootStartDelaySeconds(this)).coerceAtLeast(0)
+            choose("开机自启延迟（适合慢开机 Android 4.4 车机）", bootDelayLabels, current) { idx ->
+                AirPlayPersistence.saveBootStartDelaySeconds(this, bootDelays[idx])
+                refreshValues()
+            }
+        }
         leftCol.addView(connectCard)
 
         // ---- Card 2: 画面与显示 ----
@@ -136,6 +192,16 @@ class LegacySettingsActivity : Activity() {
             val selected = scales.indexOf(AirPlayPersistence.loadDisplayScaleTenths(this)).coerceAtLeast(0)
             choose("分辨率", scaleLabels, selected) { index ->
                 AirPlayPersistence.saveDisplayScaleTenths(this, scales[index])
+                markReconnectNeeded()
+                refreshValues()
+            }
+        }
+        uiSizeValue = valueRow(displayCard, "CarPlay 图标大小") {
+            val sizes = CarPlaySize.entries
+            val labels = listOf("大图标（适合 7–8 寸屏）", "标准（推荐）", "小图标（一屏更多内容）")
+            val current = sizes.indexOf(CarPlaySize.fromWidthMillimeters(AirPlayPersistence.loadWidthPhysicalMm(this))).coerceAtLeast(1)
+            choose("CarPlay 图标大小", labels, current) { index ->
+                AirPlayPersistence.saveWidthPhysicalMm(this, sizes[index].widthMillimeters)
                 markReconnectNeeded()
                 refreshValues()
             }
@@ -150,18 +216,37 @@ class LegacySettingsActivity : Activity() {
         }
         nightModeValue = valueRow(displayCard, "日夜模式") {
             val policies = NightModePolicy.values().toList()
-            val labels = policies.map { it.labelZh }
+            val labels = policies.map { it.displayLabelZh(this) }
             val current = policies.indexOf(AirPlayPersistence.loadNightModePolicy(this)).coerceAtLeast(0)
             choose("日夜模式", labels, current) { index ->
                 AirPlayPersistence.saveNightModePolicy(this, policies[index])
                 refreshValues()
             }
         }
+        nightWindowValue = valueRow(displayCard, "自动夜间模式时段") {
+            LegacySettingsDialogs.showNightWindowDialog(this) { refreshValues() }
+        }
+        safeAreaValue = valueRow(displayCard, "安全区边距（避让原厂顶/底/侧栏）") {
+            LegacySettingsDialogs.showSafeAreaDialog(this) {
+                markReconnectNeeded()
+                refreshValues()
+            }
+        }
+        oemLabelValue = valueRow(displayCard, "返回原车图标名称") {
+            LegacySettingsDialogs.showOemLabelDialog(this) {
+                markReconnectNeeded()
+                refreshValues()
+            }
+        }
+        rhdSwitch = toggleRow(displayCard, "右舵模式（右侧驾驶位布局）") { checked ->
+            AirPlayPersistence.saveRightHandDrive(this, checked)
+            markReconnectNeeded()
+        }
         hevcSwitch = toggleRow(displayCard, "HEVC 视频（更省带宽，老车机不一定支持）") { checked ->
             AirPlayPersistence.saveHevcEnabled(this, checked)
             markReconnectNeeded()
         }
-        quickAssistSwitch = toggleRow(displayCard, "投屏边缘快捷浮球（回首页 / 切日夜 / 重连）") { checked ->
+        quickAssistSwitch = toggleRow(displayCard, "投屏边缘快捷浮球（首页 / Siri / 日夜 / 重连 / 日志）") { checked ->
             AirPlayPersistence.saveQuickAssistEnabled(this, checked)
         }
         defaultLogSwitch = toggleRow(displayCard, "连接页默认展开诊断日志") { checked ->
@@ -169,8 +254,8 @@ class LegacySettingsActivity : Activity() {
         }
         leftCol.addView(displayCard, marginTop(14))
 
-        // ---- Card 3: 音频与蓝牙 ----
-        val audioCard = cardContainer("音频与蓝牙")
+        // ---- Card 3: 音频、蓝牙与方向盘按键 ----
+        val audioCard = cardContainer("音频、蓝牙与方向盘按键")
         carBluetoothAudioSwitch = toggleRow(audioCard, "声音走车机蓝牙（仅画面与触控）", first = true) { checked ->
             AirPlayPersistence.saveCarBluetoothAudio(this, checked)
             markReconnectNeeded()
@@ -191,6 +276,10 @@ class LegacySettingsActivity : Activity() {
                 refreshValues()
             }
         }
+        valueRow(audioCard, "音频通道一键试音") { showAudioPreviewDialog() }.text = "播放测试音"
+        steeringKeysValue = valueRow(audioCard, "方向盘按键学习（Siri / 切歌 / 暂停）") {
+            SteeringKeyMap.showLearnDialog(this) { refreshValues() }
+        }
         if (GeelyAudioCapabilities.detect() != null) {
             geelyRoutingSwitch = toggleRow(audioCard, "吉利原厂音频通道（热点语音/音乐分离）") { checked ->
                 AirPlayPersistence.saveGeelyAudioRouting(this, checked)
@@ -199,30 +288,66 @@ class LegacySettingsActivity : Activity() {
         }
         rightCol.addView(audioCard)
 
-        // ---- Card 4: 诊断与日志 ----
-        val diagCard = cardContainer("诊断与日志")
+        // ---- Card 4: 离线时钟、诊断与免 U 盘工具 ----
+        val diagCard = cardContainer("离线时钟、诊断与免 U 盘工具")
+        offlineClockValue = valueRow(diagCard, "离线时钟校准（iAP2 / 手机同步）", first = true) {
+            showOfflineClockDialog()
+        }
+        diagCard.addView(
+            accentButton("启动手机扫码助手（免 U 盘取日志 / 推 APK 升级 / 校时）") {
+                LanCompanionDialog.show(this) { refreshValues() }
+            },
+            LinearLayout.LayoutParams(MATCH, dp(50)).apply { topMargin = dp(10) },
+        )
         diagCard.addView(
             actionButton("一键导出诊断报告（优先写到 U 盘）") { exportReport() },
             LinearLayout.LayoutParams(MATCH, dp(48)).apply { topMargin = dp(10) },
         )
-        val diagRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        diagRow.addView(
+        val diagRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        diagRow1.addView(
             actionButton("查看已挂载 U 盘") { showMountedStorageDialog() },
-            LinearLayout.LayoutParams(0, dp(48), 1f),
+            LinearLayout.LayoutParams(0, dp(46), 1f),
         )
-        diagRow.addView(
-            View(this),
-            LinearLayout.LayoutParams(dp(10), 1),
-        )
-        diagRow.addView(
+        diagRow1.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
+        diagRow1.addView(
             actionButton("连接自检") { showSelfCheck() },
-            LinearLayout.LayoutParams(0, dp(48), 1f),
+            LinearLayout.LayoutParams(0, dp(46), 1f),
         )
-        diagCard.addView(diagRow, marginTop(10))
+        diagRow1.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
+        diagRow1.addView(
+            actionButton("性能体检") { showPerfSummary() },
+            LinearLayout.LayoutParams(0, dp(46), 1f),
+        )
+        diagCard.addView(diagRow1, marginTop(10))
+
+        val diagRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        diagRow2.addView(
+            actionButton("配置备份/恢复") {
+                LegacySettingsDialogs.showConfigBackupRestoreMenu(this, worker) {
+                    markReconnectNeeded()
+                    refreshValues()
+                }
+            },
+            LinearLayout.LayoutParams(0, dp(46), 1f),
+        )
+        diagRow2.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
+        diagRow2.addView(
+            actionButton("备份 APK 到 U 盘") { LegacySettingsDialogs.backupCurrentApkToUsb(this, worker) },
+            LinearLayout.LayoutParams(0, dp(46), 1f),
+        )
+        diagRow2.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
+        diagRow2.addView(
+            actionButton("清理缓存") { confirmClearCache() },
+            LinearLayout.LayoutParams(0, dp(46), 1f),
+        )
+        diagCard.addView(diagRow2, marginTop(10))
+
         diagCard.addView(
-            caption("点击“查看已挂载 U 盘”可核对当前识别到的 U 盘路径、状态与可用空间，支持浏览文件或导出到指定 U 盘。"),
-            marginTop(6),
+            actionButton("离线帮助与排障手册（无需联网）") { LegacyOfflineHelp.showDialog(this) },
+            LinearLayout.LayoutParams(MATCH, dp(46)).apply { topMargin = dp(10) },
         )
+        storageHealthCaption = caption("点击“查看已挂载 U 盘”可核对当前识别到的 U 盘路径、状态与可用空间。")
+        diagCard.addView(storageHealthCaption, marginTop(6))
         rightCol.addView(diagCard, marginTop(14))
 
         // ---- Card 5: 关于与开源 ----
@@ -266,6 +391,104 @@ class LegacySettingsActivity : Activity() {
             setBackgroundColor(LegacyUiTheme.BG)
             addView(root)
         }
+    }
+
+    private fun showAudioPreviewDialog() {
+        val options = arrayOf(
+            "试播媒体通道提示音（默认媒体流）",
+            "试播导航播报通道提示音",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("音频通道一键试音")
+            .setItems(options) { _, which ->
+                val preview = audioPreview ?: AudioChannelPreview(applicationContext) { ch ->
+                    Toast.makeText(this, "通道 $ch 无法初始化音频输出", Toast.LENGTH_SHORT).show()
+                }.also { audioPreview = it }
+                if (which == 0) {
+                    preview.play(AirPlayPersistence.loadMediaAudioChannel(this), navigation = false)
+                    Toast.makeText(this, "正在播放媒体通道测试音…", Toast.LENGTH_SHORT).show()
+                } else {
+                    preview.play(AirPlayPersistence.loadNavigationAudioChannel(this), navigation = true)
+                    Toast.makeText(this, "正在播放导航通道测试音…", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun showOfflineClockDialog() {
+        val summary = PhoneSyncedClock.diagnosticSummary(this)
+        val snap = PhoneSyncedClock.snapshot(this)
+        val statusText = when {
+            snap.calibrated -> "已通过 ${snap.source} 校准时间：${snap.formatLocal("yyyy-MM-dd HH:mm:ss")}\n" +
+                "定时日夜模式与诊断报告文件名已自动使用校准时间（无需 Root）。"
+            snap.systemClockSuspect -> "检测到断网车机系统时钟疑似复位/异常！\n" +
+                "连接一次 CarPlay 或点击下方“手机扫码助手”访问一次，App 即会自动校准时间。"
+            else -> "当前使用车机系统时间：${snap.formatLocal("yyyy-MM-dd HH:mm:ss")}。\n" +
+                "连接 CarPlay 后会自动与 iPhone 对时以防断网漂移。"
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle("断网离线时钟校准")
+            .setMessage("$statusText\n\n详细状态：\n$summary")
+            .setNegativeButton("关闭", null)
+        if (snap.calibrated) {
+            builder.setPositiveButton("尝试同步到系统时间（需系统权限/Root）") { _, _ ->
+                worker.execute {
+                    val res = PhoneSyncedClock.trySyncSystemClock(applicationContext, allowRootFallback = true)
+                    runOnUiThread {
+                        if (isFinishing) return@runOnUiThread
+                        AlertDialog.Builder(this)
+                            .setTitle(if (res.success) "系统时间同步成功" else "系统时间未修改")
+                            .setMessage(res.message)
+                            .setPositiveButton("知道了", null)
+                            .show()
+                        refreshValues()
+                    }
+                }
+            }
+        }
+        builder.show()
+    }
+
+    private fun showPerfSummary() {
+        val appContext = applicationContext
+        worker.execute {
+            val report = LegacyPerfSummary.buildReport(appContext)
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                val tv = text(report, 14, LegacyUiTheme.TEXT).apply {
+                    setPadding(dp(20), dp(16), dp(20), dp(16))
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("车机性能体检摘要")
+                    .setView(ScrollView(this).apply { addView(tv) })
+                    .setPositiveButton("关闭", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun confirmClearCache() {
+        val health = OfflineConfigBackup.inspectStorageHealth(this)
+        val totalKb = (health.logBytes + health.apkCacheBytes) / 1024L
+        AlertDialog.Builder(this)
+            .setTitle("清理日志与安装包缓存")
+            .setMessage(
+                "当前占用约 $totalKb KB（历史日志 ${health.logFileCount} 个，暂存 APK ${health.apkCacheCount} 个）。\n" +
+                    "清理不会影响已保存的热点、蓝牙和任何设置。",
+            )
+            .setPositiveButton("立即清理") { _, _ ->
+                worker.execute {
+                    val freed = OfflineConfigBackup.clearLogsAndApkCache(applicationContext)
+                    runOnUiThread {
+                        if (isFinishing) return@runOnUiThread
+                        Toast.makeText(this, "已释放 ${formatByteSize(freed)}", Toast.LENGTH_SHORT).show()
+                        refreshValues()
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun buildReconnectBanner(): View {
@@ -320,8 +543,7 @@ class LegacySettingsActivity : Activity() {
                 if (isFinishing) return@runOnUiThread
                 val intent = Intent(this, CarPlayHostActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                AirPlayPersistence.saveWirelessEnabled(this, true)
-                intent.putExtra(EXTRA_TRANSPORT_WIRELESS, true)
+                intent.putExtra(EXTRA_TRANSPORT_WIRELESS, AirPlayPersistence.loadWirelessEnabled(this))
                 startActivity(intent)
                 finish()
             }
@@ -329,8 +551,7 @@ class LegacySettingsActivity : Activity() {
     }
 
     private fun exportReport(target: DiagnosticStorageTargets.Target? = null) {
-        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
-            .format(java.util.Date())
+        val stamp = PhoneSyncedClock.formatLocal(this, "yyyyMMdd-HHmmss")
         val fileName = "CarPlayLegacy44-report-$stamp.txt"
         val appContext = applicationContext
         Toast.makeText(this, "正在导出诊断报告…", Toast.LENGTH_SHORT).show()
@@ -446,6 +667,7 @@ class LegacySettingsActivity : Activity() {
         val appContext = applicationContext
         worker.execute {
             val report = AutoConnectSelfCheck.report(appContext) + "\n\n" +
+                PhoneSyncedClock.diagnosticSummary(appContext) + "\n\n" +
                 StartupDiagnosticSnapshot.report(appContext) + "\n\n" +
                 AutoConnectDiagnostics.report(appContext)
             runOnUiThread {
@@ -463,22 +685,63 @@ class LegacySettingsActivity : Activity() {
     private fun refreshValues() {
         refreshingValues = true
         try {
+            transportValue.text = if (AirPlayPersistence.loadWirelessEnabled(this)) "无线 CarPlay" else "有线 USB"
             hotspotModeValue.text =
                 if (AirPlayPersistence.loadWirelessHotspotMode(this) == WirelessHotspotMode.WIFI_P2P) {
                     "本地直连"
                 } else {
                     "车机原厂热点"
                 }
-            scaleValue.text = scaleLabels[scales.indexOf(AirPlayPersistence.loadDisplayScaleTenths(this)).coerceAtLeast(0)]
-            fpsValue.text = if (AirPlayPersistence.loadFps(this) == 60) "60 fps" else "30 fps"
-            nightModeValue.text = AirPlayPersistence.loadNightModePolicy(this).labelZh
-            bufferValue.text = AirPlayPersistence.loadMediaBufferMillis(this).toString() + " ms"
+            p2pFallbackSwitch.isChecked = AirPlayPersistence.loadHotspotP2pFallbackToManual(this)
+            disableWifiBeforeApSwitch.isChecked = AirPlayPersistence.loadDisableWifiBeforeAp(this)
+            val ssid = AirPlayPersistence.loadManualHotspotSsid(this)
+            manualHotspotValue.text = if (ssid.isBlank()) "未填写" else ssid
+            val trustedCount = DiPlayPreferences.trustedPhones(this).size
+            trustedPhonesValue.text = if (trustedCount == 0) "未添加" else "$trustedCount 台"
             silentConnectSwitch.isChecked = AirPlayPersistence.loadSilentBackgroundConnect(this)
+            val delaySec = AirPlayPersistence.loadBootStartDelaySeconds(this)
+            bootDelayValue.text = if (delaySec == 0) "不延迟" else "${delaySec} 秒"
+
+            scaleValue.text = scaleLabels[scales.indexOf(AirPlayPersistence.loadDisplayScaleTenths(this)).coerceAtLeast(0)]
+            uiSizeValue.text = when (CarPlaySize.fromWidthMillimeters(AirPlayPersistence.loadWidthPhysicalMm(this))) {
+                CarPlaySize.LARGE -> "大图标"
+                CarPlaySize.MEDIUM -> "标准"
+                CarPlaySize.SMALL -> "小图标"
+            }
+            fpsValue.text = if (AirPlayPersistence.loadFps(this) == 60) "60 fps" else "30 fps"
+            nightModeValue.text = AirPlayPersistence.loadNightModePolicy(this).displayLabelZh(this)
+            nightWindowValue.text =
+                "${NightModePolicy.formatMinuteOfDay(AirPlayPersistence.loadNightModeStartMinute(this))}–" +
+                NightModePolicy.formatMinuteOfDay(AirPlayPersistence.loadNightModeEndMinute(this))
+
+            val dm = resources.displayMetrics
+            val (savedW, savedH) = AirPlayPersistence.loadMaximumDetectedDisplay(this)
+            val refW = if (savedW > 0 && savedH > 0) savedW else dm.widthPixels.coerceAtLeast(800)
+            val refH = if (savedW > 0 && savedH > 0) savedH else dm.heightPixels.coerceAtLeast(480)
+            safeAreaValue.text = if (AirPlayPersistence.loadSafeAreaRect(this, refW, refH) != null) "已自定义" else "全屏默认"
+            oemLabelValue.text = AirPlayPersistence.loadOemLabel(this)
+            rhdSwitch.isChecked = AirPlayPersistence.loadRightHandDrive(this)
             hevcSwitch.isChecked = AirPlayPersistence.loadHevcEnabled(this)
             quickAssistSwitch.isChecked = AirPlayPersistence.loadQuickAssistEnabled(this)
             defaultLogSwitch.isChecked = AirPlayPersistence.loadShowConnectionLogByDefault(this)
+
             carBluetoothAudioSwitch.isChecked = AirPlayPersistence.loadCarBluetoothAudio(this)
+            bufferValue.text = AirPlayPersistence.loadMediaBufferMillis(this).toString() + " ms"
+            val keyBindings = SteeringKeyMap.allBindings(this).size
+            steeringKeysValue.text = if (keyBindings == 0) "默认" else "已学习 $keyBindings 键"
             geelyRoutingSwitch?.isChecked = AirPlayPersistence.loadGeelyAudioRouting(this)
+
+            val clockSnap = PhoneSyncedClock.snapshot(this)
+            offlineClockValue.text = when {
+                clockSnap.calibrated -> "已校准 · ${clockSnap.formatLocal("HH:mm")}"
+                clockSnap.systemClockSuspect -> "时钟异常 · 待校准"
+                else -> "系统 · ${clockSnap.formatLocal("HH:mm")}"
+            }
+            val storage = OfflineConfigBackup.inspectStorageHealth(this)
+            val lowWarn = if (storage.lowStorage) "（⚠ 内部剩余空间不足 32 MB，建议清理）" else ""
+            storageHealthCaption.text =
+                "日志 ${formatByteSize(storage.logBytes)} · 安装包缓存 ${formatByteSize(storage.apkCacheBytes)} · 可用 ${formatByteSize(storage.internalFreeBytes)}$lowWarn"
+
             CarPlayBackgroundSession.pruneIfClosed()
             reconnectBanner.visibility =
                 if (reconnectNeeded && CarPlayBackgroundSession.hasSession()) View.VISIBLE else View.GONE
@@ -607,13 +870,28 @@ class LegacySettingsActivity : Activity() {
         setOnClickListener { click() }
     }
 
-    private fun actionButton(title: String, click: () -> Unit) = Button(this).apply {
+    private fun accentButton(title: String, click: () -> Unit) = Button(this).apply {
         text = title
         isAllCaps = false
         textSize = 15f
         typeface = LegacyUiTheme.typefaceMedium()
-        setTextColor(LegacyUiTheme.TEXT)
+        setTextColor(LegacyUiTheme.TEXT_ON_ACCENT)
         setPadding(dp(12), 0, dp(12), 0)
+        background = LegacyUiTheme.pressableRounded(
+            radiusPx = dp(13).toFloat(),
+            normalFill = LegacyUiTheme.ACCENT,
+            pressedFill = LegacyUiTheme.ACCENT_PRESSED,
+        )
+        setOnClickListener { click() }
+    }
+
+    private fun actionButton(title: String, click: () -> Unit) = Button(this).apply {
+        text = title
+        isAllCaps = false
+        textSize = 14f
+        typeface = LegacyUiTheme.typefaceMedium()
+        setTextColor(LegacyUiTheme.TEXT)
+        setPadding(dp(10), 0, dp(10), 0)
         background = LegacyUiTheme.pressableRounded(
             radiusPx = dp(13).toFloat(),
             normalFill = LegacyUiTheme.SURFACE_ALT,

@@ -125,17 +125,65 @@ internal object LegacyAutoSetup {
         return true
     }
 
-    /** Best-effort check whether the selected iPhone currently holds an active BT ACL link. */
+    /**
+     * For family/multi-driver cars: if multiple trusted iPhones are configured and a different
+     * trusted iPhone is currently connected over Bluetooth while the primary one is not,
+     * automatically switches the active target to the connected trusted iPhone.
+     */
+    fun trySwitchToConnectedTrustedIphone(context: Context): String? {
+        val trusted = DiPlayPreferences.trustedPhones(context)
+        if (trusted.size <= 1) return null
+        val adapter = runCatching {
+            context.systemService(BluetoothManager::class.java, "bluetooth")?.adapter
+        }.getOrNull() ?: return null
+        if (!runCatching { adapter.isEnabled }.getOrDefault(false)) return null
+        val bondedByAddr = runCatching { adapter.bondedDevices.orEmpty() }
+            .getOrDefault(emptySet())
+            .associateBy { it.address.uppercase() }
+        val currentPrimary = DiPlayPreferences.phoneAddress(context)
+        val primaryDevice = currentPrimary?.let { bondedByAddr[it.uppercase()] }
+        if (primaryDevice != null && isDeviceConnected(primaryDevice)) return null
+
+        for (candidate in trusted) {
+            val dev = bondedByAddr[candidate.address.uppercase()] ?: continue
+            if (isDeviceConnected(dev)) {
+                if (!candidate.address.equals(currentPrimary, ignoreCase = true)) {
+                    val cleanName = deviceDisplayName(dev) ?: candidate.name
+                    DiPlayPreferences.savePhone(context, candidate.address, cleanName)
+                    AutoConnectDiagnostics.record(context, "switched-connected-trusted-iphone")
+                    return cleanName
+                }
+                return null
+            }
+        }
+        return null
+    }
+
+    /** Best-effort check whether the selected (or any trusted) iPhone holds an active BT ACL link. */
     fun isSelectedPhoneConnected(context: Context): Boolean? {
-        val selected = DiPlayPreferences.phoneAddress(context) ?: return null
+        val trusted = DiPlayPreferences.trustedPhones(context)
+        val selected = DiPlayPreferences.phoneAddress(context)
+        if (trusted.isEmpty() && selected == null) return null
         val adapter = runCatching {
             context.systemService(BluetoothManager::class.java, "bluetooth")?.adapter
         }.getOrNull() ?: return null
         if (!runCatching { adapter.isEnabled }.getOrDefault(false)) return false
-        val device = runCatching {
-            adapter.bondedDevices.orEmpty().firstOrNull { it.address.equals(selected, ignoreCase = true) }
-        }.getOrNull() ?: return false
-        return isDeviceConnectedOrNull(device)
+        val bonded = runCatching { adapter.bondedDevices.orEmpty() }.getOrDefault(emptySet())
+        val addresses = if (trusted.isNotEmpty()) {
+            trusted.map { it.address }
+        } else {
+            listOfNotNull(selected)
+        }
+        var sawUnknown = false
+        for (addr in addresses) {
+            val device = bonded.firstOrNull { it.address.equals(addr, ignoreCase = true) } ?: continue
+            when (isDeviceConnectedOrNull(device)) {
+                true -> return true
+                null -> sawUnknown = true
+                false -> Unit
+            }
+        }
+        return if (sawUnknown) null else false
     }
 
     internal fun isDeviceConnected(device: BluetoothDevice): Boolean =

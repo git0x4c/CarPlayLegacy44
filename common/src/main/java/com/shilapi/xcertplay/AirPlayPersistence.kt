@@ -44,9 +44,17 @@ object AirPlayPersistence {
     private const val KEY_AUDIO_FOCUS_ENABLED = "audio_focus_enabled"
     private const val KEY_CAR_BLUETOOTH_AUDIO = "car_bluetooth_audio"
     private const val KEY_NIGHT_MODE_POLICY = "night_mode_policy"
+    private const val KEY_NIGHT_MODE_START_MINUTE = "night_mode_start_minute"
+    private const val KEY_NIGHT_MODE_END_MINUTE = "night_mode_end_minute"
     private const val KEY_SILENT_BACKGROUND_CONNECT = "silent_background_connect"
     private const val KEY_QUICK_ASSIST_ENABLED = "quick_assist_enabled"
+    private const val KEY_QUICK_ASSIST_DOCK_RIGHT = "quick_assist_dock_right"
+    private const val KEY_QUICK_ASSIST_Y_OFFSET = "quick_assist_y_offset_px"
     private const val KEY_SHOW_CONNECTION_LOG = "show_connection_log_default"
+    private const val KEY_BOOT_START_DELAY_SEC = "boot_start_delay_seconds"
+    private const val KEY_HOTSPOT_P2P_FALLBACK_MANUAL = "hotspot_p2p_fallback_manual"
+    private const val KEY_P2P_FIRMWARE_UNSUPPORTED = "hotspot_p2p_firmware_unsupported"
+    private const val KEY_DISABLE_WIFI_BEFORE_AP = "hotspot_disable_wifi_before_ap"
     private const val KEY_GEELY_BLUETOOTH_CONNECTION_ENABLED = "geely_h52_bluetooth_connection_enabled"
     private const val KEY_MEDIA_AUDIO_CHANNEL = "media_audio_channel"
     private const val KEY_NAVIGATION_AUDIO_CHANNEL = "navigation_audio_channel"
@@ -89,9 +97,9 @@ object AirPlayPersistence {
     private const val SAFE_AREA_KEY_PREFIX = "safe_area_"
     private const val CUSTOM_ICON_FILE = "airplay-icon.png"
 
-    const val DEFAULT_MANUFACTURER = "DiPlay"
-    const val DEFAULT_MODEL = "DiPlay"
-    const val DEFAULT_OEM_LABEL = "BYD"
+    const val DEFAULT_MANUFACTURER = "CarPlayLegacy44"
+    const val DEFAULT_MODEL = "CarPlayLegacy44"
+    const val DEFAULT_OEM_LABEL = "车机"
     const val DEFAULT_MFI_I2C_PATH = "/dev/i2c-1"
 
     fun loadDisplayScaleTenths(context: Context): Int {
@@ -180,6 +188,89 @@ object AirPlayPersistence {
     fun saveNightModePolicy(context: Context, policy: NightModePolicy) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_NIGHT_MODE_POLICY, policy.storageKey)
+            .apply()
+    }
+
+    fun loadNightModeStartMinute(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_NIGHT_MODE_START_MINUTE, NightModePolicy.NIGHT_START_MINUTE)
+            .coerceIn(0, 24 * 60 - 1)
+
+    fun saveNightModeStartMinute(context: Context, minuteOfDay: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_NIGHT_MODE_START_MINUTE, minuteOfDay.coerceIn(0, 24 * 60 - 1))
+            .apply()
+    }
+
+    fun loadNightModeEndMinute(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_NIGHT_MODE_END_MINUTE, NightModePolicy.NIGHT_END_MINUTE)
+            .coerceIn(0, 24 * 60 - 1)
+
+    fun saveNightModeEndMinute(context: Context, minuteOfDay: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_NIGHT_MODE_END_MINUTE, minuteOfDay.coerceIn(0, 24 * 60 - 1))
+            .apply()
+    }
+
+    fun loadQuickAssistDockRight(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_QUICK_ASSIST_DOCK_RIGHT, true)
+
+    fun saveQuickAssistDockRight(context: Context, dockRight: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_QUICK_ASSIST_DOCK_RIGHT, dockRight)
+            .apply()
+    }
+
+    fun loadQuickAssistYOffset(context: Context): Float =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getFloat(KEY_QUICK_ASSIST_Y_OFFSET, 0f)
+
+    fun saveQuickAssistYOffset(context: Context, offsetPx: Float) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putFloat(KEY_QUICK_ASSIST_Y_OFFSET, offsetPx)
+            .apply()
+    }
+
+    fun loadBootStartDelaySeconds(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_BOOT_START_DELAY_SEC, 0)
+            .coerceIn(0, 30)
+
+    fun saveBootStartDelaySeconds(context: Context, seconds: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_BOOT_START_DELAY_SEC, seconds.coerceIn(0, 30))
+            .apply()
+    }
+
+    fun loadHotspotP2pFallbackToManual(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_HOTSPOT_P2P_FALLBACK_MANUAL, true)
+
+    fun saveHotspotP2pFallbackToManual(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_HOTSPOT_P2P_FALLBACK_MANUAL, enabled)
+            .apply()
+    }
+
+    fun loadP2pFirmwareUnsupported(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_P2P_FIRMWARE_UNSUPPORTED, false)
+
+    fun saveP2pFirmwareUnsupported(context: Context, unsupported: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_P2P_FIRMWARE_UNSUPPORTED, unsupported)
+            .apply()
+    }
+
+    fun loadDisableWifiBeforeAp(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DISABLE_WIFI_BEFORE_AP, true)
+
+    fun saveDisableWifiBeforeAp(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_DISABLE_WIFI_BEFORE_AP, enabled)
             .apply()
     }
 

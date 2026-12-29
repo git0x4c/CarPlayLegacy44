@@ -186,6 +186,8 @@ class CarPlayHostActivity : ComponentActivity() {
         // Same opt-in as the home screen: every retry may re-enable a car AP that went away.
         autoStartManualHotspot = DiPlayPreferences.autoStartHotspot(this),
         unattendedStart = DiPlayPreferences.autoConnect(this),
+        fallbackToManualHotspotOnP2pFailure = AirPlayPersistence.loadHotspotP2pFallbackToManual(this),
+        disableWifiBeforeAp = AirPlayPersistence.loadDisableWifiBeforeAp(this),
     )
 
     private val vpnConsent =
@@ -384,6 +386,8 @@ class CarPlayHostActivity : ComponentActivity() {
     private var lastFailureAdvice: String? = null
     private var lastConfirmedStage: String? = null
     private var darkMode = false
+    private var sessionNightOverride: Boolean? = null
+    private var lastNightPolicy: NightModePolicy? = null
     private var hotspotSelfHealAttempted = false
     private var lastConfiguration: Configuration? = null
     private var activeAirPlaySession: AirPlaySession? = null
@@ -965,8 +969,44 @@ class CarPlayHostActivity : ComponentActivity() {
         }
     }
 
-    // The steering-wheel voice key reaches the focused window; while CarPlay is on screen it opens Siri.
+    // Steering-wheel hardware keys: check learned mappings first, then fall back to built-in voice keys.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val learned = com.shilapi.xcertplay.legacy.SteeringKeyMap.actionForKeyCode(this, event.keyCode)
+        if (learned != null) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                when (learned) {
+                    com.shilapi.xcertplay.legacy.SteeringKeyMap.Action.SIRI -> {
+                        val sent = controller?.requestSiri() == true
+                        appendLog("Steering key ${event.keyCode} -> Siri sent=$sent")
+                    }
+                    com.shilapi.xcertplay.legacy.SteeringKeyMap.Action.PLAY_PAUSE -> {
+                        val sent = controller?.sendMediaButton(CarPlayMediaButton.PLAY_PAUSE) == true
+                        appendLog("Steering key ${event.keyCode} -> PlayPause sent=$sent")
+                    }
+                    com.shilapi.xcertplay.legacy.SteeringKeyMap.Action.NEXT -> {
+                        val sent = controller?.sendMediaButton(CarPlayMediaButton.NEXT) == true
+                        appendLog("Steering key ${event.keyCode} -> Next sent=$sent")
+                    }
+                    com.shilapi.xcertplay.legacy.SteeringKeyMap.Action.PREVIOUS -> {
+                        val sent = controller?.sendMediaButton(CarPlayMediaButton.PREVIOUS) == true
+                        appendLog("Steering key ${event.keyCode} -> Previous sent=$sent")
+                    }
+                    com.shilapi.xcertplay.legacy.SteeringKeyMap.Action.HOME -> {
+                        val sent = controller?.sendKnobAction(home = true) == true
+                        appendLog("Steering key ${event.keyCode} -> Home sent=$sent")
+                    }
+                    com.shilapi.xcertplay.legacy.SteeringKeyMap.Action.BACK -> {
+                        val sent = controller?.sendKnobAction(back = true) == true
+                        appendLog("Steering key ${event.keyCode} -> Back sent=$sent")
+                    }
+                    com.shilapi.xcertplay.legacy.SteeringKeyMap.Action.TOGGLE_NIGHT -> {
+                        toggleQuickNightMode()
+                        appendLog("Steering key ${event.keyCode} -> ToggleNight")
+                    }
+                }
+            }
+            return true
+        }
         if (!CarPlayMediaButton.opensSiri(event.keyCode)) return super.dispatchKeyEvent(event)
         if (event.action == KeyEvent.ACTION_UP) {
             val sent = controller?.requestSiri() == true
@@ -1182,6 +1222,8 @@ class CarPlayHostActivity : ComponentActivity() {
             contentDescription = "connection-save-report-narrow"
             setOnClickListener { saveConnectionReport() }
         }, LinearLayout.LayoutParams(dp(280), dp(48)))
+        val savedDockRight = AirPlayPersistence.loadQuickAssistDockRight(this)
+        val savedYOffset = AirPlayPersistence.loadQuickAssistYOffset(this)
         val assist = com.shilapi.xcertplay.legacy.CarPlayQuickAssistView(
             context = this,
             isZh = resources.configuration.locale?.language == "zh",
@@ -1191,11 +1233,31 @@ class CarPlayHostActivity : ComponentActivity() {
                 if (controller == null) maybeStartCarPlay() else restartCarPlay("Quick-assist reconnect")
             },
             onExportReport = { saveConnectionReport() },
+            onInvokeSiri = {
+                val sent = controller?.requestSiri() == true
+                appendLog("Quick-assist Siri sent=$sent")
+                if (!sent) {
+                    android.widget.Toast.makeText(
+                        this,
+                        connectionUiText("当前尚未连接 CarPlay，无法唤起 Siri", "Connect CarPlay first to invoke Siri"),
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
+            initialDockRight = savedDockRight,
+            initialTranslationY = savedYOffset,
+            onPositionChanged = { dockRight, yOffset ->
+                AirPlayPersistence.saveQuickAssistDockRight(this, dockRight)
+                AirPlayPersistence.saveQuickAssistYOffset(this, yOffset)
+            },
         ).apply {
             visibility = View.GONE
         }
         val reconBanner = buildReconnectingBanner()
-        root.addView(assist, com.shilapi.xcertplay.legacy.CarPlayQuickAssistView.createLayoutParams(this))
+        root.addView(
+            assist,
+            com.shilapi.xcertplay.legacy.CarPlayQuickAssistView.createLayoutParams(this, dockRight = savedDockRight),
+        )
         root.addView(panel, FrameLayout.LayoutParams(-1, -1))
         root.addView(buildWideConnectionPanel(), FrameLayout.LayoutParams(-1, -1))
         root.addView(
@@ -1713,17 +1775,16 @@ class CarPlayHostActivity : ComponentActivity() {
     private fun toggleQuickNightMode() {
         val nextDark = !darkMode
         darkMode = nextDark
-        AirPlayPersistence.saveNightModePolicy(
-            this,
-            if (nextDark) NightModePolicy.ALWAYS_DARK else NightModePolicy.ALWAYS_LIGHT,
-        )
+        // Keep the user's persisted NightModePolicy (e.g. AUTO_TIME) intact; quick-assist
+        // toggles appearance for the current session only.
+        sessionNightOverride = nextDark
         syncAirPlayDarkMode()
         android.widget.Toast.makeText(
             this,
             if (nextDark) {
-                connectionUiText("已切换为夜间深色模式", "Switched to night mode")
+                connectionUiText("本次已临时切为夜间深色（不影响自动定时策略）", "Night mode enabled for this session")
             } else {
-                connectionUiText("已切换为日间浅色模式", "Switched to day mode")
+                connectionUiText("本次已临时切为日间浅色（不影响自动定时策略）", "Day mode enabled for this session")
             },
             android.widget.Toast.LENGTH_SHORT,
         ).show()
@@ -4199,6 +4260,36 @@ class CarPlayHostActivity : ComponentActivity() {
             },
             geelyBluetoothEnabled = geelyBluetoothEnabled,
         )
+        next.deviceTimeListener = { update ->
+            update.toUtcEpochMillis()?.let { utcMs ->
+                val updated = PhoneSyncedClock.updateFromExternal(
+                    context = applicationContext,
+                    utcEpochMillis = utcMs,
+                    tzOffsetMinutes = update.totalTimezoneOffsetMinutes(),
+                    source = "iap2",
+                )
+                if (updated) {
+                    mainHandler.post {
+                        if (!hostUiDestroyed) refreshConfiguration()
+                    }
+                }
+            }
+        }
+        next.p2pFallbackListener = { reason ->
+            if (reason.contains("unsupported", ignoreCase = true)) {
+                AirPlayPersistence.saveP2pFirmwareUnsupported(applicationContext, true)
+            }
+            AutoConnectDiagnostics.record(applicationContext, "p2p-fallback-manual")
+            mainHandler.post {
+                if (!hostUiDestroyed) {
+                    android.widget.Toast.makeText(
+                        this,
+                        connectionUiText("本地直连不可用，已自动回退到车机原厂热点", "Wi-Fi Direct unavailable, fell back to car hotspot"),
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
         controller = next
         CarPlayMediaKeys.attach(this, next, sessionLog)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && airPlayConfig.videoInCar) CarPlayVideo.attach(this, next)
@@ -4255,7 +4346,12 @@ class CarPlayHostActivity : ComponentActivity() {
             // resources.configuration is mutated in place, so keep a copy to compare against.
             lastConfiguration = Configuration(newConfig)
         }
-        val night = NightModePolicy.resolveNow(this, newConfig.uiMode) ?: return
+        val currentPolicy = AirPlayPersistence.loadNightModePolicy(this)
+        if (lastNightPolicy != null && lastNightPolicy != currentPolicy) {
+            sessionNightOverride = null
+        }
+        lastNightPolicy = currentPolicy
+        val night = sessionNightOverride ?: (NightModePolicy.resolveNow(this, newConfig.uiMode) ?: return)
         if (night == darkMode) return
         darkMode = night
         appendLog("Head unit switched to ${if (night) "night" else "day"} mode")

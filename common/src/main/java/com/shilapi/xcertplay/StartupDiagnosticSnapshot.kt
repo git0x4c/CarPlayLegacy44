@@ -84,22 +84,7 @@ internal object StartupDiagnosticSnapshot {
         }
     }
 
-    private fun readBootId(context: Context): String? {
-        runCatching {
-            val file = File("/proc/sys/kernel/random/boot_id")
-            if (file.canRead()) {
-                val id = file.readText().trim()
-                if (id.isNotEmpty()) return id
-            }
-        }
-        if (Build.VERSION.SDK_INT >= 24) {
-            runCatching {
-                val count = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
-                if (count >= 0) return "boot-$count"
-            }
-        }
-        return null
-    }
+    private fun readBootId(context: Context): String? = BootIdentity.readBootId(context)
 
     fun report(context: Context): String = runCatching {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

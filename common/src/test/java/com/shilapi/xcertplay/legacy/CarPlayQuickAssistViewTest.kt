@@ -17,6 +17,7 @@ class CarPlayQuickAssistViewTest {
     fun expandsTriggersAllActionsAndAutoCollapses() {
         val app = RuntimeEnvironment.getApplication()
         var homeClicks = 0
+        var siriClicks = 0
         var nightClicks = 0
         var reconnectClicks = 0
         var reportClicks = 0
@@ -28,8 +29,13 @@ class CarPlayQuickAssistViewTest {
             onToggleNightMode = { nightClicks++ },
             onReconnect = { reconnectClicks++ },
             onExportReport = { reportClicks++ },
+            onInvokeSiri = { siriClicks++ },
+            initialDockRight = false,
+            initialTranslationY = 42f,
         )
 
+        assertFalse(assist.isDockedRight())
+        assertEquals(42f, assist.translationY, 0.01f)
         assist.showPill(true)
         assertEquals(View.VISIBLE, assist.visibility)
         assertFalse(assist.isExpanded())
@@ -41,6 +47,10 @@ class CarPlayQuickAssistViewTest {
         homeBtn.performClick()
         assertEquals(1, homeClicks)
         assertFalse("action tap should collapse pill", assist.isExpanded())
+
+        assist.setExpanded(true)
+        findByDesc(assist, "quick-assist-siri")!!.performClick()
+        assertEquals(1, siriClicks)
 
         assist.setExpanded(true)
         findByDesc(assist, "quick-assist-night")!!.performClick()

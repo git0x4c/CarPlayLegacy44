@@ -31,6 +31,7 @@ import com.shilapi.xcertplay.DiPlayBootstrap
 import com.shilapi.xcertplay.DiPlayPreferences
 import com.shilapi.xcertplay.EXTRA_TRANSPORT_WIRELESS
 import com.shilapi.xcertplay.NightModePolicy
+import com.shilapi.xcertplay.PhoneSyncedClock
 import com.shilapi.xcertplay.StartupDiagnosticSnapshot
 import com.shilapi.xcertplay.compat.systemService
 import com.shilapi.xcertplay.network.CarHotspotReadResult
@@ -55,6 +56,7 @@ class LegacyHomeActivity : Activity() {
     private lateinit var statusDotView: View
     private lateinit var heroTitleView: TextView
     private lateinit var readinessView: TextView
+    private lateinit var clockBadgeView: TextView
     private lateinit var btChipView: TextView
     private lateinit var hotspotChipView: TextView
     private lateinit var phoneChipView: TextView
@@ -139,6 +141,10 @@ class LegacyHomeActivity : Activity() {
         val silentBackground: Boolean,
         val carBluetoothAudio: Boolean,
         val nightModePolicy: NightModePolicy,
+        val wirelessEnabled: Boolean,
+        val trustedCount: Int,
+        val clockBadgeText: String,
+        val clockSuspect: Boolean,
     )
 
     private val tick = object : Runnable {
@@ -169,12 +175,15 @@ class LegacyHomeActivity : Activity() {
             autoSetupAttempted = true
             worker.execute {
                 val selectedPhone = LegacyAutoSetup.tryAutoSelectSingleIphone(appContext)
+                val switchedTrusted = LegacyAutoSetup.trySwitchToConnectedTrustedIphone(appContext)
                 val hotspotSaved = LegacyAutoSetup.tryAutoReadHotspotProfile(appContext)
-                if (selectedPhone != null || hotspotSaved) {
+                if (selectedPhone != null || switchedTrusted != null || hotspotSaved) {
                     handler.post {
                         if (isFinishing) return@post
                         if (selectedPhone != null) {
                             toast("已自动选中已配对的 iPhone：$selectedPhone")
+                        } else if (switchedTrusted != null) {
+                            toast("已自动切换到当前在线的 iPhone：$switchedTrusted")
                         }
                         if (hotspotSaved) {
                             toast("已自动读取并保存车机热点信息")
@@ -321,11 +330,24 @@ class LegacyHomeActivity : Activity() {
 
         header.addView(titleGroup, LinearLayout.LayoutParams(0, WRAP, 1f))
 
+        clockBadgeView = TextView(this).apply {
+            text = ""
+            textSize = 12f * uiScale
+            typeface = LegacyUiTheme.typefaceMedium()
+            setTextColor(LegacyUiTheme.MUTED)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = LegacyUiTheme.rounded(dp(10).toFloat(), LegacyUiTheme.SURFACE_ALT, LegacyUiTheme.BORDER, dp(1))
+            visibility = View.GONE
+        }
+        header.addView(clockBadgeView, LinearLayout.LayoutParams(WRAP, WRAP).apply { rightMargin = dp(10) })
+
+        val helpBtn = headerPillButton("离线帮助") { LegacyOfflineHelp.showDialog(this) }
         val diagBtn = headerPillButton("连接自检") { showDiagnostics() }
         val settingsBtn = headerPillButton("设置") {
             startActivity(Intent(this, LegacySettingsActivity::class.java))
         }
-        header.addView(diagBtn, LinearLayout.LayoutParams(WRAP, dp(42)).apply { rightMargin = dp(10) })
+        header.addView(helpBtn, LinearLayout.LayoutParams(WRAP, dp(42)).apply { rightMargin = dp(8) })
+        header.addView(diagBtn, LinearLayout.LayoutParams(WRAP, dp(42)).apply { rightMargin = dp(8) })
         header.addView(settingsBtn, LinearLayout.LayoutParams(WRAP, dp(42)))
         return header
     }
@@ -480,7 +502,7 @@ class LegacyHomeActivity : Activity() {
         DiPlayPreferences.saveAutoStartHotspot(this, true)
         AirPlayPersistence.saveAutoStartOnBoot(this, true)
         AirPlayPersistence.saveSilentBackgroundConnect(this, false)
-        DiPlayPreferences.saveManualDisconnectPausedUntil(this, 0L)
+        DiPlayPreferences.clearManualDisconnectPause(this)
         refreshStatus(force = true)
         toast("已开启自动连接、自动热点与开机自启")
         maybeAutoConnect()
@@ -524,7 +546,13 @@ class LegacyHomeActivity : Activity() {
             ) == null
         val phoneAddress = DiPlayPreferences.phoneAddress(this)
         val phoneName = DiPlayPreferences.phoneName(this)
-        val manualPaused = System.currentTimeMillis() < DiPlayPreferences.manualDisconnectPausedUntil(this)
+        val manualPaused = DiPlayPreferences.isManualDisconnectPaused(this)
+        val clockSnap = PhoneSyncedClock.snapshot(this)
+        val clockBadge = when {
+            clockSnap.calibrated -> "已校时 · ${clockSnap.formatLocal("HH:mm")}"
+            clockSnap.systemClockSuspect -> "时钟待校准"
+            else -> ""
+        }
 
         val nextState = HomeRenderState(
             sessionRunning = session,
@@ -544,6 +572,10 @@ class LegacyHomeActivity : Activity() {
             silentBackground = AirPlayPersistence.loadSilentBackgroundConnect(this),
             carBluetoothAudio = AirPlayPersistence.loadCarBluetoothAudio(this),
             nightModePolicy = AirPlayPersistence.loadNightModePolicy(this),
+            wirelessEnabled = AirPlayPersistence.loadWirelessEnabled(this),
+            trustedCount = DiPlayPreferences.trustedPhones(this).size,
+            clockBadgeText = clockBadge,
+            clockSuspect = clockSnap.systemClockSuspect && !clockSnap.calibrated,
         )
         if (!force && nextState == lastRenderedState) return
         lastRenderedState = nextState
@@ -565,6 +597,14 @@ class LegacyHomeActivity : Activity() {
         }
         statusDotView.background = LegacyUiTheme.dot(dotColor)
         heroTitleView.text = headline
+
+        if (state.clockBadgeText.isNotEmpty()) {
+            clockBadgeView.visibility = View.VISIBLE
+            clockBadgeView.text = state.clockBadgeText
+            clockBadgeView.setTextColor(if (state.clockSuspect) LegacyUiTheme.WARN else LegacyUiTheme.OK)
+        } else {
+            clockBadgeView.visibility = View.GONE
+        }
 
         // Readiness line (keeps exact "自检：" prefix for diagnostics & tests)
         applyReadiness(state)
@@ -590,7 +630,11 @@ class LegacyHomeActivity : Activity() {
         }
         updateChip(hotspotChipView, hsText, hsColor)
 
-        val phoneText = if (state.phoneAddress == null) "手机 · 未选择" else "手机 · ${state.phoneName}"
+        val phoneText = when {
+            state.phoneAddress == null -> "手机 · 未选择"
+            state.trustedCount > 1 -> "手机 · ${state.phoneName}（+${state.trustedCount - 1}）"
+            else -> "手机 · ${state.phoneName}"
+        }
         updateChip(
             phoneChipView,
             phoneText,
@@ -714,11 +758,12 @@ class LegacyHomeActivity : Activity() {
         if (CarPlayBackgroundSession.hasSession()) return
         if (!DiPlayPreferences.autoConnect(this)) return
         val nowWall = System.currentTimeMillis()
-        val pausedUntilWall = DiPlayPreferences.manualDisconnectPausedUntil(this)
+        val paused = DiPlayPreferences.isManualDisconnectPaused(this, nowWallMs = nowWall)
+        val pausedUntilWall = if (paused) nowWall + 60_000L else 0L
         val wakeGen = AutoConnectTriggerState.btWakeGeneration.get()
         if (wakeGen != observedBtWakeGen) {
             observedBtWakeGen = wakeGen
-            if (nowWall >= pausedUntilWall) {
+            if (!paused) {
                 attempts = 0
                 lastAttemptAt = 0L
             }
@@ -819,7 +864,11 @@ class LegacyHomeActivity : Activity() {
         val context = applicationContext
         worker.execute {
             val result = runCatching {
-                CarHotspotTools.start(context, timeoutMillis = 20_000L)
+                CarHotspotTools.start(
+                    context,
+                    timeoutMillis = 20_000L,
+                    disableWifiClientFirst = AirPlayPersistence.loadDisableWifiBeforeAp(context),
+                )
             }
             handler.post {
                 when (val outcome = result.getOrNull()) {
@@ -828,11 +877,14 @@ class LegacyHomeActivity : Activity() {
                         handler.postDelayed(autoConnectStep, 300L)
                     }
                     else -> {
-                        val reason = (outcome as? CarHotspotStartResult.Failure)?.reason?.name
+                        val failure = (outcome as? CarHotspotStartResult.Failure)?.reason
+                        val reason = failure?.name
                             ?: result.exceptionOrNull()?.javaClass?.simpleName
                             ?: "unknown"
                         AutoConnectDiagnostics.record(this, "hotspot-failed", reason)
-                        toast("自动开启车机热点失败：$reason")
+                        val msg = failure?.let { LegacyErrorCopy.forHotspotFailure(it).summary }
+                            ?: "车机热点开启失败（$reason）"
+                        toast("自动开启热点失败：$msg")
                     }
                 }
             }
@@ -855,10 +907,15 @@ class LegacyHomeActivity : Activity() {
     }
 
     private fun connect() {
-        DiPlayPreferences.saveManualDisconnectPausedUntil(this, 0L)
+        DiPlayPreferences.clearManualDisconnectPause(this)
         CarPlayBackgroundSession.pruneIfClosed()
         if (CarPlayBackgroundSession.hasSession()) {
             openProjectionNow(reuseExisting = true)
+            return
+        }
+        val wireless = AirPlayPersistence.loadWirelessEnabled(this)
+        if (!wireless) {
+            openProjectionNow(reuseExisting = false)
             return
         }
         if (DiPlayPreferences.phoneAddress(this) == null) {
@@ -873,7 +930,11 @@ class LegacyHomeActivity : Activity() {
             val context = applicationContext
             worker.execute {
                 val result = runCatching {
-                    CarHotspotTools.start(context, timeoutMillis = 20_000L)
+                    CarHotspotTools.start(
+                        context,
+                        timeoutMillis = 20_000L,
+                        disableWifiClientFirst = AirPlayPersistence.loadDisableWifiBeforeAp(context),
+                    )
                 }
                 val ready = when (result.getOrNull()) {
                     is CarHotspotStartResult.Enabled, is CarHotspotStartResult.AlreadyEnabled -> true
@@ -889,8 +950,13 @@ class LegacyHomeActivity : Activity() {
                 }
                 handler.post {
                     if (isFinishing) return@post
-                    if (ready) openProjectionNow(reuseExisting = false)
-                    else toast("无法自动打开车机热点，请手动开启后再点连接")
+                    if (ready) {
+                        openProjectionNow(reuseExisting = false)
+                    } else {
+                        val failure = (result.getOrNull() as? CarHotspotStartResult.Failure)?.reason
+                        val explained = failure?.let { LegacyErrorCopy.forHotspotFailure(it) }
+                        toast(explained?.summary ?: "无法自动打开车机热点，请手动开启后再点连接")
+                    }
                 }
             }
             return
@@ -902,17 +968,14 @@ class LegacyHomeActivity : Activity() {
         val intent = Intent(this, CarPlayHostActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
         if (!reuseExisting) {
-            AirPlayPersistence.saveWirelessEnabled(this, true)
-            intent.putExtra(EXTRA_TRANSPORT_WIRELESS, true)
+            val wireless = AirPlayPersistence.loadWirelessEnabled(this)
+            intent.putExtra(EXTRA_TRANSPORT_WIRELESS, wireless)
         }
         startActivity(intent)
     }
 
     private fun disconnect() {
-        DiPlayPreferences.saveManualDisconnectPausedUntil(
-            this,
-            System.currentTimeMillis() + AutoConnectPause.MANUAL_PAUSE_MILLIS,
-        )
+        DiPlayPreferences.pauseManualDisconnect(this)
         attempts = 0
         lastAttemptAt = 0L
         CarPlayBackgroundSession.stop { runOnUiThread { refreshStatus(force = true) } }
@@ -968,6 +1031,7 @@ class LegacyHomeActivity : Activity() {
     private fun showDiagnostics() {
         worker.execute {
             val report = AutoConnectSelfCheck.report(applicationContext) + "\n\n" +
+                PhoneSyncedClock.diagnosticSummary(applicationContext) + "\n\n" +
                 StartupDiagnosticSnapshot.report(applicationContext) + "\n\n" +
                 AutoConnectDiagnostics.report(applicationContext)
             handler.post {
@@ -1008,7 +1072,23 @@ class LegacyHomeActivity : Activity() {
                         toast("已保存车机热点：" + result.configuration.ssid)
                         refreshStatus(force = true)
                     }
-                    is CarHotspotReadResult.Failure -> toast("读取车机热点失败：" + result.reason.name)
+                    is CarHotspotReadResult.Failure -> {
+                        val explained = LegacyErrorCopy.forHotspotFailure(result.reason)
+                        if (explained.canManualHotspot) {
+                            AlertDialog.Builder(this)
+                                .setTitle("无法自动读取热点信息")
+                                .setMessage("${explained.summary}\n\n${explained.suggestion}")
+                                .setPositiveButton("手动填写热点") { _, _ ->
+                                    LegacySettingsDialogs.showManualHotspotEditor(this) {
+                                        refreshStatus(force = true)
+                                    }
+                                }
+                                .setNegativeButton("取消", null)
+                                .show()
+                        } else {
+                            toast("${explained.summary}：${explained.suggestion}")
+                        }
+                    }
                 }
             }
         }
@@ -1017,13 +1097,20 @@ class LegacyHomeActivity : Activity() {
     private fun startHotspot() {
         if (!busy.compareAndSet(false, true)) return
         worker.execute {
-            val result = CarHotspotTools.start(applicationContext, timeoutMillis = 20_000L)
+            val result = CarHotspotTools.start(
+                applicationContext,
+                timeoutMillis = 20_000L,
+                disableWifiClientFirst = AirPlayPersistence.loadDisableWifiBeforeAp(applicationContext),
+            )
             handler.post {
                 busy.set(false)
                 val message = when (result) {
                     is CarHotspotStartResult.Enabled -> "车机热点已开启"
                     is CarHotspotStartResult.AlreadyEnabled -> "车机热点本来就是开启的"
-                    is CarHotspotStartResult.Failure -> "开启车机热点失败：" + result.reason.name
+                    is CarHotspotStartResult.Failure -> {
+                        val explained = LegacyErrorCopy.forHotspotFailure(result.reason)
+                        "${explained.summary}（${explained.suggestion}）"
+                    }
                 }
                 toast(message)
                 refreshStatus(force = true)

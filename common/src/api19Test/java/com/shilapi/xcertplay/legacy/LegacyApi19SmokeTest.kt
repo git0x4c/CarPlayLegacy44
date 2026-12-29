@@ -64,6 +64,10 @@ class LegacyApi19SmokeTest {
         assertTrue("settings must show the product name on API 19: $texts", texts.any { it == "CarPlayLegacy44" })
         assertTrue("settings must show open-source licenses button on API 19: $texts", texts.any { it == "开源许可证与法律声明" })
         assertTrue("settings must show night mode policy on API 19: $texts", texts.any { it == "日夜模式" })
+        assertTrue("settings must expose LAN phone companion on API 19: $texts", texts.any { it.contains("手机扫码助手") })
+        assertTrue("settings must expose offline static-IP guide on API 19: $texts", texts.any { it.contains("手机保网向导") })
+        assertTrue("settings must expose steering key learning on API 19: $texts", texts.any { it.contains("方向盘按键学习") })
+        assertTrue("settings must expose offline help manual on API 19: $texts", texts.any { it.contains("离线帮助与排障手册") })
         controller.pause().stop().destroy()
     }
 

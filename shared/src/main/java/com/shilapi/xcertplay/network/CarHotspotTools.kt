@@ -43,8 +43,10 @@ object CarHotspotTools {
         pollIntervalMillis: Long = DEFAULT_POLL_INTERVAL_MILLIS,
         pause: (Long) -> Unit = { Thread.sleep(it) },
         cancelled: () -> Boolean = { false },
+        disableWifiClientFirst: Boolean = false,
     ): CarHotspotStartResult = start(
         androidAccess(context), timeoutMillis, pollIntervalMillis, pause, cancelled,
+        disableWifiClientFirst = disableWifiClientFirst,
     )
 
     internal fun read(access: CarHotspotWifiAccess): CarHotspotReadResult {
@@ -115,6 +117,7 @@ object CarHotspotTools {
         pause: (Long) -> Unit,
         cancelled: () -> Boolean = { false },
         nowMillis: () -> Long = SystemClock::elapsedRealtime,
+        disableWifiClientFirst: Boolean = false,
     ): CarHotspotStartResult {
         require(timeoutMillis >= 0L)
         require(pollIntervalMillis > 0L)
@@ -146,6 +149,15 @@ object CarHotspotTools {
                 return CarHotspotStartResult.Failure(CarHotspotFailure.STATE_UNAVAILABLE)
         }
 
+        if (cancelled()) return CarHotspotStartResult.Failure(CarHotspotFailure.OPERATION_CANCELLED)
+        if (disableWifiClientFirst) {
+            runCatching {
+                if (access.disableWifiClientIfEnabled()) {
+                    // Give single-radio Android 4.4 drivers a brief window to release STA mode before SoftAP.
+                    pause(minOf(450L, timeoutMillis.coerceAtLeast(1L)))
+                }
+            }
+        }
         if (cancelled()) return CarHotspotStartResult.Failure(CarHotspotFailure.OPERATION_CANCELLED)
         val accepted = try {
             access.requestEnable(configuration)
@@ -287,6 +299,7 @@ internal interface CarHotspotWifiAccess {
     fun readConfiguration(): CarHotspotConfiguration?
     fun readState(): Int?
     fun requestEnable(configuration: CarHotspotConfiguration): Boolean
+    fun disableWifiClientIfEnabled(): Boolean = false
 }
 
 @SuppressLint("PrivateApi")
@@ -307,6 +320,12 @@ private class AndroidCarHotspotWifiAccess(
 
         val enabled = WifiManager::class.java.getMethod("isWifiApEnabled").invoke(wifiManager) as Boolean
         return if (enabled) CarHotspotTools.AOSP_STATE_ENABLED else CarHotspotTools.AOSP_STATE_DISABLED
+    }
+
+    @Suppress("DEPRECATION")
+    override fun disableWifiClientIfEnabled(): Boolean {
+        if (!runCatching { wifiManager.isWifiEnabled }.getOrDefault(false)) return false
+        return runCatching { wifiManager.setWifiEnabled(false) }.getOrDefault(false)
     }
 
     override fun requestEnable(configuration: CarHotspotConfiguration): Boolean {

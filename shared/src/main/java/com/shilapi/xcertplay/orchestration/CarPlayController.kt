@@ -480,6 +480,23 @@ class CarPlayController(
         }
     }
 
+    /** Sends a momentary CarPlay knob button (Home or Back) for learned steering-wheel keys. */
+    fun sendKnobAction(home: Boolean = false, back: Boolean = false): Boolean {
+        if (closed) return false
+        val session = activeSession ?: return false
+        return try {
+            touchExecutor.execute {
+                session.sendKnob(
+                    com.shilapi.xcertplay.airplay.AirPlayKnobState(home = home, back = back),
+                    momentary = true,
+                )
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     override fun close() {
         synchronized(this) {
             if (closed) return
@@ -567,7 +584,26 @@ class CarPlayController(
     }
 
     // HUD (SOME/IP) and cluster (AMap broadcast) keep separate state so one failing cannot stall the other.
+    /** Optional callback invoked when the iPhone sends iAP2 DeviceTimeUpdate (0x4e0b). */
+    @Volatile
+    var deviceTimeListener: ((com.shilapi.xcertplay.iap2.message.Iap2DeviceTimeUpdate) -> Unit)? = null
+
+    /** Optional callback invoked when Wi-Fi Direct fails and the controller falls back to car hotspot. */
+    @Volatile
+    var p2pFallbackListener: ((String) -> Unit)? = null
+
     private fun onRouteFrame(frame: com.shilapi.xcertplay.iap2.wire.Iap2Frame) {
+        if (frame.messageId == com.shilapi.xcertplay.iap2.catalog.Iap2Endpoints.DEVICE_TIME_UPDATE.id) {
+            com.shilapi.xcertplay.iap2.message.Iap2DeviceTimeUpdate.parse(frame)?.let { update ->
+                val utcMs = update.toUtcEpochMillis()
+                debugLog(
+                    "iap2 device time update utcMs=${utcMs ?: -1} " +
+                        "tzMin=${update.totalTimezoneOffsetMinutes()?.toString() ?: "none"}",
+                )
+                deviceTimeListener?.invoke(update)
+            }
+            return
+        }
         BydNavigationOutputs.onFrame(frame)
         com.shilapi.xcertplay.glance.CarPlayGlance.onFrame(frame)
         synchronized(playbackStatus) {
@@ -1889,6 +1925,7 @@ class CarPlayController(
                 appContext,
                 timeoutMillis = AUTO_START_HOTSPOT_TIMEOUT_MILLIS,
                 cancelled = { isStaleWirelessRun(generation) },
+                disableWifiClientFirst = config.disableWifiBeforeAp,
             )
         }
         when (val result = outcome.getOrNull()) {
@@ -1919,24 +1956,12 @@ class CarPlayController(
     private fun startWirelessHotspot(generation: Int): WirelessHotspotInfo {
         val hotspotMode = config.wirelessHotspotMode
         if (hotspotMode == WirelessHotspotMode.MANUAL) {
-            ensureManualHotspotOn(generation)
-            if (com.shilapi.xcertplay.network.CarHotspotStatus.isEnabled(appContext) == false) {
-                throw IOException("The car hotspot is off. Turn it on in the car settings and connect again.")
-            }
+            return startManualHotspot(generation)
         }
         val manager: WirelessHotspotManager = when (hotspotMode) {
             WirelessHotspotMode.WIFI_P2P -> WifiP2pGroupManager(appContext, ::debugLog)
             WirelessHotspotMode.LOCAL_ONLY_HOTSPOT -> LocalOnlyHotspotManager(appContext, ::debugLog)
-            WirelessHotspotMode.MANUAL -> ManualHotspotManager(
-                context = appContext,
-                ssid = config.manualHotspotSsid
-                    ?: throw IOException("Manual hotspot SSID is not configured"),
-                passphrase = config.manualHotspotPassphrase.orEmpty(),
-                band = config.manualHotspotBand,
-                channel = config.manualHotspotChannel,
-                security = config.manualHotspotSecurity,
-                onDiagnostic = ::debugLog,
-            )
+            WirelessHotspotMode.MANUAL -> error("unreachable")
         }
         hotspot = manager
         val timeoutMillis = if (hotspotMode == WirelessHotspotMode.WIFI_P2P) {
@@ -1950,8 +1975,47 @@ class CarPlayController(
             if (hotspot === manager) hotspot = null
             closeBestEffort(hotspotMode.name) { manager.close() }
             if (isStaleWirelessRun(generation)) throw failure
+            val canFallbackToManual = hotspotMode == WirelessHotspotMode.WIFI_P2P &&
+                config.fallbackToManualHotspotOnP2pFailure &&
+                !config.manualHotspotSsid.isNullOrBlank()
+            if (canFallbackToManual) {
+                val reason = failure.message ?: failure.javaClass.simpleName
+                debugLog("wireless Wi-Fi P2P failed ($reason); falling back to saved car hotspot")
+                runCatching { p2pFallbackListener?.invoke(reason) }
+                return startManualHotspot(generation)
+            }
             throw IOException(
                 "Could not establish ${hotspotMode.name} hotspot: " +
+                    (failure.message ?: failure.javaClass.simpleName),
+                failure,
+            )
+        }
+    }
+
+    private fun startManualHotspot(generation: Int): WirelessHotspotInfo {
+        ensureManualHotspotOn(generation)
+        if (com.shilapi.xcertplay.network.CarHotspotStatus.isEnabled(appContext) == false) {
+            throw IOException("The car hotspot is off. Turn it on in the car settings and connect again.")
+        }
+        val manager = ManualHotspotManager(
+            context = appContext,
+            ssid = config.manualHotspotSsid
+                ?: throw IOException("Manual hotspot SSID is not configured"),
+            passphrase = config.manualHotspotPassphrase.orEmpty(),
+            band = config.manualHotspotBand,
+            channel = config.manualHotspotChannel,
+            security = config.manualHotspotSecurity,
+            onDiagnostic = ::debugLog,
+        )
+        hotspot = manager
+        return try {
+            manager.start(HOTSPOT_START_TIMEOUT_MILLIS)
+        } catch (failure: Exception) {
+            if (hotspot === manager) hotspot = null
+            closeBestEffort(WirelessHotspotMode.MANUAL.name) { manager.close() }
+            if (isStaleWirelessRun(generation)) throw failure
+            throw IOException(
+                "Could not establish MANUAL hotspot: " +
                     (failure.message ?: failure.javaClass.simpleName),
                 failure,
             )

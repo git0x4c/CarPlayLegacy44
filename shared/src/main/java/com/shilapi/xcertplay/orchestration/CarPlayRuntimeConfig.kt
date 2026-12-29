@@ -74,6 +74,13 @@ class CarPlayRuntimeConfig(
      * bring-up wait for radios that are still coming up instead of failing on the first check.
      */
     val unattendedStart: Boolean = false,
+    /**
+     * When running in [WirelessHotspotMode.WIFI_P2P], automatically fall back to the saved car
+     * hotspot ([WirelessHotspotMode.MANUAL]) if Wi-Fi Direct group creation fails on this firmware.
+     */
+    val fallbackToManualHotspotOnP2pFailure: Boolean = false,
+    /** Disable client Wi-Fi before requesting SoftAP on single-radio Android 4.4 head units. */
+    val disableWifiBeforeAp: Boolean = false,
 ) {
     init {
         require(iphoneDevices.all { it.vendorId == APPLE_VENDOR_ID }) {

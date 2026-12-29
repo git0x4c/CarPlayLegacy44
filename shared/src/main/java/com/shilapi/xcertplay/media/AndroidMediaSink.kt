@@ -633,6 +633,7 @@ private class VideoDecoder(
     private var submittedFrameLogged = false
     private var duplicateConfigLogged = false
     private val referenceChain = VideoReferenceChain()
+    private val stallWatchdog = VideoStallWatchdog()
     private var lastKeyFrameRequestNs = 0L
     // The main screen keeps the historical log format; other screens are labelled.
     private val stats = VideoStats(statsLabel ?: if (streamType == 110) "" else " stream=$streamType")
@@ -685,6 +686,9 @@ private class VideoDecoder(
                         null -> Unit
                     }
                     decoder?.let(::drainOutput)
+                    if (decoder != null && outputSurface != null && stallWatchdog.checkStalled(System.nanoTime())) {
+                        recover("video decoder output stalled")
+                    }
                     stats.logIfDue()?.let(report)
                     if (referenceChain.needsKeyFrame && lastConfig != null && outputSurface != null) requestKeyFrameIfDue()
                 } catch (error: Exception) {
@@ -719,6 +723,7 @@ private class VideoDecoder(
         lastConfig = config
         duplicateConfigLogged = false
         releaseDecoder()
+        stallWatchdog.reset()
         referenceChain.reset()
         val surface = outputSurface ?: return
         val codec = config.codec
@@ -760,6 +765,7 @@ private class VideoDecoder(
             cachedOutputBuffers = null
         }
         framesInFlight = 0
+        stallWatchdog.reset()
         renderedFrameLogged = false
         submittedFrameLogged = false
         if (next != null) {
@@ -909,6 +915,7 @@ private class VideoDecoder(
             input.put(annexB, 0, annexBLength)
             codec.queueInputBuffer(index, 0, annexBLength, System.nanoTime() / 1000, 0)
             framesInFlight++
+            stallWatchdog.onInputQueued(System.nanoTime())
             referenceChain.onQueued()
         } else {
             recover("video frame exceeded codec input capacity")
@@ -931,6 +938,7 @@ private class VideoDecoder(
         report("recovery: $reason; waiting for keyframe")
         // Recreate with codec-specific data: flush can discard CSD before the first output.
         releaseDecoder()
+        stallWatchdog.reset()
         referenceChain.reset()
         requestKeyFrameIfDue()
     }
@@ -959,7 +967,10 @@ private class VideoDecoder(
                     val render = outputSurface != null
                     codec.releaseOutputBuffer(index, render)
                     if (framesInFlight > 0) framesInFlight--
-                    if (render) stats.onRendered()
+                    if (render) {
+                        stallWatchdog.onOutputRendered()
+                        stats.onRendered()
+                    }
                     if (render && !renderedFrameLogged) {
                         renderedFrameLogged = true
                         report("first frame rendered")

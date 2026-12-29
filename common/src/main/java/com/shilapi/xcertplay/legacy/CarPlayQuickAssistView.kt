@@ -19,8 +19,9 @@ import kotlin.math.abs
  *
  * Pure native Android Views (API 18/19 safe, zero Compose/Material):
  * - Collapsed: compact translucent edge handle that auto-dims to 30% alpha after 4s idle.
- * - Drag vertically along either screen edge, or across center to dock on the opposite edge.
- * - Tap: expands a 4-action pill (Home / Day-Night / Reconnect / Export Report) and auto-collapses.
+ * - Drag vertically along either screen edge, or across center to dock on the opposite edge,
+ *   and persist the chosen dock edge + vertical offset across sessions.
+ * - Tap: expands a 5-action pill (Home / Siri / Day-Night / Reconnect / Log) and auto-collapses.
  */
 internal class CarPlayQuickAssistView(
     context: Context,
@@ -29,6 +30,10 @@ internal class CarPlayQuickAssistView(
     private val onToggleNightMode: () -> Unit,
     private val onReconnect: () -> Unit,
     private val onExportReport: () -> Unit,
+    private val onInvokeSiri: () -> Unit = {},
+    initialDockRight: Boolean = true,
+    initialTranslationY: Float = 0f,
+    private val onPositionChanged: (Boolean, Float) -> Unit = { _, _ -> },
 ) : LinearLayout(context) {
     private val handler = Handler(Looper.getMainLooper())
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -36,7 +41,7 @@ internal class CarPlayQuickAssistView(
     private val actionsContainer: LinearLayout
 
     private var expanded = false
-    private var dockedRight = true
+    private var dockedRight = initialDockRight
     private var downRawX = 0f
     private var downRawY = 0f
     private var startTranslationY = 0f
@@ -56,6 +61,7 @@ internal class CarPlayQuickAssistView(
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         contentDescription = "carplay-quick-assist"
+        translationY = initialTranslationY
         setPadding(dp(4), dp(4), dp(4), dp(4))
         background = LegacyUiTheme.rounded(
             radiusPx = dp(22).toFloat(),
@@ -73,6 +79,12 @@ internal class CarPlayQuickAssistView(
             actionChip(if (isZh) "首页" else "Home", "quick-assist-home") {
                 setExpanded(false)
                 onReturnHome()
+            },
+        )
+        actionsContainer.addView(
+            actionChip("Siri", "quick-assist-siri") {
+                setExpanded(false)
+                onInvokeSiri()
             },
         )
         actionsContainer.addView(
@@ -112,6 +124,8 @@ internal class CarPlayQuickAssistView(
         rebuildOrder()
         scheduleIdleDim()
     }
+
+    fun isDockedRight(): Boolean = dockedRight
 
     fun isExpanded(): Boolean = expanded
 
@@ -190,6 +204,7 @@ internal class CarPlayQuickAssistView(
                             rebuildOrder()
                         }
                     }
+                    onPositionChanged(dockedRight, translationY)
                     scheduleIdleDim()
                 }
                 dragging = false
@@ -261,13 +276,14 @@ internal class CarPlayQuickAssistView(
         private const val IDLE_DIM_MILLIS = 4_000L
         private const val AUTO_COLLAPSE_MILLIS = 4_500L
 
-        fun createLayoutParams(context: Context): FrameLayout.LayoutParams =
+        fun createLayoutParams(context: Context, dockRight: Boolean = true): FrameLayout.LayoutParams =
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.END or Gravity.CENTER_VERTICAL,
+                (if (dockRight) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL,
             ).apply {
-                rightMargin = LegacyUiTheme.dp(context, 10)
+                if (dockRight) rightMargin = LegacyUiTheme.dp(context, 10)
+                else leftMargin = LegacyUiTheme.dp(context, 10)
             }
     }
 }

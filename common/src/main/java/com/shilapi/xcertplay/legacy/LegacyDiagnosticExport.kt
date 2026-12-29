@@ -170,7 +170,7 @@ internal object LegacyDiagnosticExport {
 
     @Suppress("DEPRECATION")
     fun buildReport(context: Context): String {
-        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val stamp = com.shilapi.xcertplay.PhoneSyncedClock.formatLocal(context, "yyyy-MM-dd HH:mm:ss")
         val version = runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull() ?: "unknown"
@@ -189,6 +189,7 @@ internal object LegacyDiagnosticExport {
         return buildString {
             appendLine("--- CarPlayLegacy44 diagnostics ---")
             appendLine("Generated: $stamp")
+            appendLine(com.shilapi.xcertplay.PhoneSyncedClock.diagnosticSummary(context))
             appendLine("Application: ${context.packageName} version=$version code=$code")
             appendLine("Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}")
             appendLine("Head unit: ${Build.MANUFACTURER} ${Build.MODEL}; board=${Build.BOARD}")

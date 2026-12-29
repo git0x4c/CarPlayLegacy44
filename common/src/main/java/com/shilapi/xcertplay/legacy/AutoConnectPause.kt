@@ -11,6 +11,9 @@ internal object AutoConnectPause {
     /** After "Disconnect", automatic starts wait this long. */
     const val MANUAL_PAUSE_MILLIS = 10 * 60_000L
 
+    /** Any wall-clock pause further ahead than this is assumed to be an offline RTC-reset artifact. */
+    const val MAX_PLAUSIBLE_PAUSE_MILLIS = 30 * 60_000L
+
     /** Minimum gap between two unattended attempts while the home screen is visible. */
     const val RETRY_INTERVAL_MILLIS = 30_000L
 
@@ -19,6 +22,12 @@ internal object AutoConnectPause {
     const val WATCH_RETRY_INTERVAL_MILLIS = 60_000L
     private val FAST_BACKOFF_MS = longArrayOf(5_000L, 10_000L, 20_000L)
 
+    private fun isPausedWall(nowMillis: Long, pausedUntilMillis: Long): Boolean {
+        if (pausedUntilMillis <= 0L) return false
+        val remaining = pausedUntilMillis - nowMillis
+        return remaining in 1L..MAX_PLAUSIBLE_PAUSE_MILLIS
+    }
+
     fun mayRetry(
         nowMillis: Long,
         pausedUntilMillis: Long,
@@ -26,7 +35,7 @@ internal object AutoConnectPause {
         attempts: Int,
         maxAttempts: Int,
     ): Boolean {
-        if (nowMillis < pausedUntilMillis) return false
+        if (isPausedWall(nowMillis, pausedUntilMillis)) return false
         if (attempts >= maxAttempts) return false
         if (lastAttemptAtMillis <= 0L) return true
         val elapsed = nowMillis - lastAttemptAtMillis
@@ -46,7 +55,7 @@ internal object AutoConnectPause {
         attempts: Int,
         phoneBluetoothOnline: Boolean? = null,
     ): Boolean {
-        if (nowMillis < pausedUntilMillis) return false
+        if (isPausedWall(nowMillis, pausedUntilMillis)) return false
         if (lastAttemptAtMillis <= 0L) return true
         val elapsed = nowMillis - lastAttemptAtMillis
         if (elapsed < 0L) return true

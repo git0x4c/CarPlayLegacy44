@@ -67,8 +67,19 @@ class AutoConnectTriggerReceiver : BroadcastReceiver() {
         val displayName = LegacyAutoSetup.deviceDisplayName(device)
         val matchesIphone = LegacyAutoSetup.matchesIphoneName(device)
         val selectedAddress = DiPlayPreferences.phoneAddress(app)
+        val trustedPhones = DiPlayPreferences.trustedPhones(app)
 
         val matched = when {
+            trustedPhones.any { it.address.equals(address, ignoreCase = true) } -> {
+                if (action == BluetoothDevice.ACTION_ACL_CONNECTED &&
+                    !address.equals(selectedAddress, ignoreCase = true) &&
+                    !CarPlayBackgroundSession.hasSession()
+                ) {
+                    DiPlayPreferences.savePhone(app, address, displayName ?: "iPhone")
+                    AutoConnectDiagnostics.record(app, "auto-switched-trusted-iphone")
+                }
+                true
+            }
             selectedAddress != null -> selectedAddress.equals(address, ignoreCase = true)
             matchesIphone -> {
                 if (action == BluetoothDevice.ACTION_ACL_CONNECTED) {
@@ -104,7 +115,7 @@ class AutoConnectTriggerReceiver : BroadcastReceiver() {
             if (!DiPlayPreferences.autoConnect(context)) return false
             if (CarPlayBackgroundSession.hasSession()) return false
             if (AutoConnectTriggerState.isUiForeground) return false
-            if (nowWallMs < DiPlayPreferences.manualDisconnectPausedUntil(context)) {
+            if (DiPlayPreferences.isManualDisconnectPaused(context, nowWallMs = nowWallMs)) {
                 AutoConnectDiagnostics.record(context, "trigger-paused", source)
                 return false
             }

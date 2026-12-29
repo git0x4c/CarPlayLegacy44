@@ -15,8 +15,8 @@ internal object ConnectionRecoveryAdvice {
                 "请检查吉利原厂蓝牙界面是否正常开启，再重新检测并选择已配对的 iPhone。服务仍不可用时请保存报告。",
                 "Check that the Geely factory Bluetooth UI is on, then refresh and select the paired iPhone. Save a report if the service remains unavailable.")
             error.contains("h52 factory bluetooth is not on") -> Advice(
-                "请在吉利原厂蓝牙界面开启蓝牙，再回到 DiPlay 重试。",
-                "Turn Bluetooth on in the Geely factory UI, then retry in DiPlay.")
+                "请在吉利原厂蓝牙界面开启蓝牙，再回到 CarPlayLegacy44 重试。",
+                "Turn Bluetooth on in the Geely factory UI, then retry in CarPlayLegacy44.")
             error.contains("bluetooth is not enabled") || error.contains("bluetooth adapter is unavailable") -> Advice(
                 if (factoryBluetooth) "当前原厂连接模式未获得可用通路。请检查原厂蓝牙并重新选择 iPhone，保存报告核对实际连接模式。" else "原生 Android 蓝牙通路不可用。H52 车机可在设置开启“尝试 H52 原厂蓝牙连接”，再从原厂配对列表重新选择 iPhone。其他设备请检查系统蓝牙。",
                 if (factoryBluetooth) "The selected factory route is unavailable. Check factory Bluetooth, select the iPhone again, and save a report to verify the active route." else "The Android Bluetooth route is unavailable. On H52, enable the experimental factory Bluetooth route and select the iPhone again. On other devices check system Bluetooth.")
@@ -42,8 +42,8 @@ internal object ConnectionRecoveryAdvice {
                 "USBMUX 打开后未确认相同的 USB 配置，本次没有再次切换配置。请重新插拔 iPhone 并重试，保存报告检查是否发生重枚举或其他应用占用。",
                 "The USB configuration was not confirmed after USBMUX opened. Reconnect the iPhone and save the report; configuration was not reset underneath the session.")
             error.contains("the car hotspot is off") -> Advice(
-                "请在 DiPlay 热点设置或车机原厂界面开启车机热点，再点击“读取车机热点信息”并重试。WiFi 客户端开启不等于热点开启。",
-                "Enable the car hotspot in DiPlay or the factory settings, read its configuration, and retry. Client Wi-Fi being on does not mean the hotspot is on.")
+                "请在 CarPlayLegacy44 热点设置或车机原厂界面开启车机热点，再点击“读取车机热点信息”并重试。WiFi 客户端开启不等于热点开启。",
+                "Enable the car hotspot in CarPlayLegacy44 or the factory settings, read its configuration, and retry. Client Wi-Fi being on does not mean the hotspot is on.")
             error.contains("manualhotspotssid is required") || error.contains("manualhotspotpassphrase") -> Advice(
                 "车机热点信息尚未完整配置。请在设置点击“读取车机热点信息”，或填写原厂热点名称、密码和安全类型，再重试。",
                 "Car hotspot information is incomplete. Read the factory hotspot settings, or enter its SSID, password and security type, then retry.")
@@ -60,8 +60,8 @@ internal object ConnectionRecoveryAdvice {
                 "蓝牙启动阶段结束前，无线控制通道尚未就绪。请检查 iPhone 的 CarPlay 允许提示及是否加入车机热点，再重试并保存报告。",
                 "The wireless control tunnel was not ready before Bluetooth bootstrap ended. Check the iPhone CarPlay prompts and its car-hotspot connection, then retry and save a report.")
             else -> Advice(
-                "原因尚未确认。请保留最近失败信息，检查最后确认阶段，必要时重试；可返回 DiPlay 保存诊断报告进一步分析。",
-                "The cause is not confirmed. Keep the latest failure and last confirmed stage, retry if appropriate, and return to DiPlay to save a diagnostic report.")
+                "原因尚未确认。请保留最近失败信息，检查最后确认阶段，必要时重试；可返回 CarPlayLegacy44 保存诊断报告进一步分析。",
+                "The cause is not confirmed. Keep the latest failure and last confirmed stage, retry if appropriate, and return to CarPlayLegacy44 to save a diagnostic report.")
         }
     }
 }

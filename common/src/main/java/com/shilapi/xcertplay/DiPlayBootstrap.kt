@@ -59,6 +59,14 @@ internal object DiPlayBootstrap {
 }
 
 internal object DiPlayPreferences {
+    data class TrustedPhone(val address: String, val name: String)
+
+    private const val KEY_PAUSE_WALL = "manual_disconnect_paused_until"
+    private const val KEY_PAUSE_ELAPSED = "manual_disconnect_pause_until_elapsed"
+    private const val KEY_PAUSE_BOOT_ID = "manual_disconnect_pause_boot_id"
+    private const val KEY_TRUSTED_PHONES = "trusted_phones_json"
+    private const val MAX_VALID_PAUSE_MILLIS = 30 * 60_000L
+
     private fun prefs(context: Context) = context.getSharedPreferences("diplay", Context.MODE_PRIVATE)
     fun phoneAddress(context: Context): String? = prefs(context).getString("phone_address", null)
     fun phoneName(context: Context): String = prefs(context).getString("phone_name", null) ?: "Your iPhone"
@@ -71,7 +79,76 @@ internal object DiPlayPreferences {
             .putString("phone_name", name)
             .putBoolean("phone_uses_geely_h52_bluetooth", geelyBluetooth)
             .apply()
+        // Keep the primary selected phone inside the trusted list so single-phone and multi-phone stay in sync.
+        ensurePhoneInTrustedList(context, address, name)
     }
+
+    /** Ordered trusted iPhones for family/multi-driver auto-connect (primary first). */
+    fun trustedPhones(context: Context): List<TrustedPhone> {
+        val raw = prefs(context).getString(KEY_TRUSTED_PHONES, null)
+        val parsed = mutableListOf<TrustedPhone>()
+        if (!raw.isNullOrBlank()) {
+            runCatching {
+                val arr = org.json.JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val addr = obj.optString("address").trim()
+                    val name = obj.optString("name").trim().ifEmpty { "iPhone" }
+                    if (addr.isNotEmpty() && parsed.none { it.address.equals(addr, ignoreCase = true) }) {
+                        parsed += TrustedPhone(addr, name)
+                    }
+                }
+            }
+        }
+        val primary = phoneAddress(context)
+        if (primary != null && parsed.none { it.address.equals(primary, ignoreCase = true) }) {
+            parsed.add(0, TrustedPhone(primary, phoneName(context)))
+        }
+        return parsed
+    }
+
+    fun saveTrustedPhones(context: Context, phones: List<TrustedPhone>) {
+        val deduped = mutableListOf<TrustedPhone>()
+        for (phone in phones) {
+            val addr = phone.address.trim()
+            if (addr.isEmpty()) continue
+            if (deduped.none { it.address.equals(addr, ignoreCase = true) }) {
+                deduped += TrustedPhone(addr, phone.name.trim().ifEmpty { "iPhone" })
+            }
+        }
+        val arr = org.json.JSONArray()
+        for (p in deduped) {
+            arr.put(org.json.JSONObject().put("address", p.address).put("name", p.name))
+        }
+        val editor = prefs(context).edit().putString(KEY_TRUSTED_PHONES, arr.toString())
+        val currentPrimary = phoneAddress(context)
+        if (deduped.isNotEmpty() && (currentPrimary == null || deduped.none { it.address.equals(currentPrimary, ignoreCase = true) })) {
+            editor.putString("phone_address", deduped.first().address)
+                .putString("phone_name", deduped.first().name)
+        }
+        editor.apply()
+    }
+
+    fun isTrustedPhone(context: Context, address: String?): Boolean {
+        if (address.isNullOrBlank()) return false
+        return trustedPhones(context).any { it.address.equals(address, ignoreCase = true) }
+    }
+
+    private fun ensurePhoneInTrustedList(context: Context, address: String, name: String) {
+        val existing = trustedPhones(context).toMutableList()
+        val idx = existing.indexOfFirst { it.address.equals(address, ignoreCase = true) }
+        if (idx >= 0) {
+            existing[idx] = TrustedPhone(address, name)
+        } else {
+            existing.add(0, TrustedPhone(address, name))
+        }
+        val arr = org.json.JSONArray()
+        for (p in existing) {
+            arr.put(org.json.JSONObject().put("address", p.address).put("name", p.name))
+        }
+        prefs(context).edit().putString(KEY_TRUSTED_PHONES, arr.toString()).apply()
+    }
+
     fun autoConnect(context: Context) = prefs(context).getBoolean("auto_connect", false)
     fun saveAutoConnect(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean("auto_connect", value).apply()
@@ -83,8 +160,64 @@ internal object DiPlayPreferences {
     }
     /** Wall-clock deadline (epoch ms) during which manual Disconnect suppresses auto-connect. */
     fun manualDisconnectPausedUntil(context: Context): Long =
-        prefs(context).getLong("manual_disconnect_paused_until", 0L)
+        prefs(context).getLong(KEY_PAUSE_WALL, 0L)
     fun saveManualDisconnectPausedUntil(context: Context, epochMillis: Long) {
-        prefs(context).edit().putLong("manual_disconnect_paused_until", epochMillis).apply()
+        prefs(context).edit()
+            .putLong(KEY_PAUSE_WALL, epochMillis)
+            .remove(KEY_PAUSE_ELAPSED)
+            .remove(KEY_PAUSE_BOOT_ID)
+            .apply()
+    }
+
+    /**
+     * Records a manual-disconnect pause anchored to monotonic uptime and kernel boot_id so an
+     * offline Android 4.4 RTC reset back to 1970/2014 never freezes auto-connect forever.
+     */
+    fun pauseManualDisconnect(
+        context: Context,
+        durationMillis: Long = com.shilapi.xcertplay.legacy.AutoConnectPause.MANUAL_PAUSE_MILLIS,
+        nowWallMs: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime(),
+        currentBootId: String? = BootIdentity.readBootId(context),
+    ) {
+        val editor = prefs(context).edit()
+            .putLong(KEY_PAUSE_WALL, nowWallMs + durationMillis)
+            .putLong(KEY_PAUSE_ELAPSED, nowElapsedMs + durationMillis)
+        if (currentBootId != null) editor.putString(KEY_PAUSE_BOOT_ID, currentBootId) else editor.remove(KEY_PAUSE_BOOT_ID)
+        editor.apply()
+    }
+
+    fun clearManualDisconnectPause(context: Context) {
+        prefs(context).edit()
+            .putLong(KEY_PAUSE_WALL, 0L)
+            .remove(KEY_PAUSE_ELAPSED)
+            .remove(KEY_PAUSE_BOOT_ID)
+            .apply()
+    }
+
+    /**
+     * Returns true only when a manual disconnect pause is genuinely active within the current
+     * boot. Across a reboot or an offline RTC reset back to 1970/2014, returns false.
+     */
+    fun isManualDisconnectPaused(
+        context: Context,
+        nowWallMs: Long = System.currentTimeMillis(),
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime(),
+        currentBootId: String? = BootIdentity.readBootId(context),
+    ): Boolean {
+        val p = prefs(context)
+        val savedBootId = p.getString(KEY_PAUSE_BOOT_ID, null)
+        if (savedBootId != null && currentBootId != null && savedBootId != currentBootId) {
+            return false
+        }
+        val elapsedUntil = p.getLong(KEY_PAUSE_ELAPSED, -1L)
+        if (elapsedUntil > 0L) {
+            val remaining = elapsedUntil - nowElapsedMs
+            return remaining in 1L..MAX_VALID_PAUSE_MILLIS
+        }
+        val wallUntil = p.getLong(KEY_PAUSE_WALL, 0L)
+        if (wallUntil <= 0L) return false
+        val remaining = wallUntil - nowWallMs
+        return remaining in 1L..MAX_VALID_PAUSE_MILLIS
     }
 }
